@@ -23,6 +23,7 @@ import os
 import sys
 import time
 from logger_config import get_logger
+from db_utils import fetch_all_pages, iter_pages
 log = get_logger(__name__)
 
 import argparse
@@ -86,19 +87,9 @@ def _load_existing(sb) -> set:
     """
     log.info("📂 기존 수집 데이터 로드 중...")
     existing = set()
-    page = 0
-    while True:
-        res = sb.table("financials") \
-            .select("stock_code,bsns_year,quarter") \
-            .range(page * 1000, (page + 1) * 1000 - 1) \
-            .execute()
-        if not res.data:
-            break
-        for r in res.data:
+    for rows in iter_pages(sb.table("financials").select("stock_code,bsns_year,quarter")):   # 페이지마다 재시도
+        for r in rows:
             existing.add((r["stock_code"], r["bsns_year"], r["quarter"]))
-        if len(res.data) < 1000:
-            break
-        page += 1
     log.info(f"📂 기존 수집: {len(existing):,}건")
     return existing
 
@@ -143,16 +134,7 @@ def _load_companies(sb, monitored_only: bool = False,
         q = q.eq("active", True)
         log.info("📋 전체 상장사 (active=True)")
 
-    raw = []
-    page = 0
-    while True:
-        res = q.range(page * 1000, (page + 1) * 1000 - 1).execute()
-        if not res.data:
-            break
-        raw.extend(res.data)
-        if len(res.data) < 1000:
-            break
-        page += 1
+    raw = fetch_all_pages(q)   # 페이지마다 재시도
 
     if corp_names:
         raw = [r for r in raw if r.get("name") in corp_names]

@@ -1013,26 +1013,18 @@ def build_fin_cache(sb) -> dict:
     - 성장률 계산용 + 누적→단독 변환용으로 사용
     캐시 구조: {stock_code: {(year, quarter): {field: value}}}
     """
+    # 페이지마다 재시도(db_utils.iter_pages) — 11-21 재무 백필이 여기서 연결 한 번 끊겨('175') 통째로 실패했다
+    from db_utils import iter_pages
     cache = {}
-    page = 0
     select_cols = "stock_code,bsns_year,quarter,fs_div,is_cumulative," + ",".join(FLOW_COLS)
-    while True:
-        res = sb.table("financials") \
-            .select(select_cols) \
-            .order("id") \
-            .range(page * 1000, (page + 1) * 1000 - 1) \
-            .execute()
-        if not res.data:
-            break
-        for r in res.data:
+    q = sb.table("financials").select(select_cols).order("id")
+    for rows in iter_pages(q):
+        for r in rows:
             code = r["stock_code"]
             key  = (r["bsns_year"], r["quarter"], r.get("fs_div", "CFS"))
             if code not in cache:
                 cache[code] = {}
             cache[code][key] = _cache_entry(r)
-        if len(res.data) < 1000:
-            break
-        page += 1
     return cache
 
 
