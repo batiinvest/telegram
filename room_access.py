@@ -421,10 +421,17 @@ def set_room_chat_id(room_id, chat_id) -> bool:
         return False
     try:
         sb.table('rooms').update({'chat_id': str(chat_id)}).eq('id', room_id).execute()
-        return True
     except Exception as e:
         log.error(f"[room] chat_id 설정 실패: {e}")
         return False
+    # 봇은 방 목록을 메모리에 들고 있어, 다시 읽기 전엔 새 방으로 공시·뉴스를 안 보낸다.
+    # 재로드 신호를 보내 1분 안에 반영(watchdog이 읽음). 실패해도 연결 자체는 성공.
+    try:
+        from supabase_bridge import bridge as _b
+        _b.request_reload(f"방 연결: room {room_id} → {chat_id}")
+    except Exception as e:
+        log.warning(f"[room] 재로드 신호 실패(연결은 저장됨): {e}")
+    return True
 
 
 def handle_bot_added_to_group(chat_id, title) -> None:

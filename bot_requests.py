@@ -69,6 +69,8 @@ def _split_message(text: str, max_len: int = 4000):
 def _resolve_targets(sb, target: str):
     """프론트 발송 대상 규칙과 동일: all | open | 산업명 | room:ID | admin_direct | bati_direct"""
     rooms = sb.table('rooms').select('id,name,chat_id,cat,status').execute().data or []
+    # 방 번호(chat_id)가 아직 없는 방(등록만 하고 그룹 미연결)은 일괄 발송에서 뺀다 — 실패로 세지 않게.
+    rooms = [r for r in rooms if str(r.get('chat_id') or '').strip()]
     if target.startswith('room:'):
         rid = int(target[5:])
         return [r for r in rooms if r['id'] == rid]
@@ -95,6 +97,8 @@ def _handle_sync(sb, requested_by=None, room_id=None):
         raise ValueError(f'room_id {room_id} 없음')
     logs, updated, last_members = [], 0, None
     for r in rooms:
+        if not str(r.get('chat_id') or '').strip():   # 그룹 미연결 방 — 조회할 대상 없음
+            continue
         try:
             c = _tg('getChatMemberCount', {'chat_id': r['chat_id']})
         except Exception as e:
