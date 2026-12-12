@@ -56,7 +56,7 @@ from jobs_collect import (
     job_flow_empty, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse,
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
-    job_collect_investor_market, job_collect_fear_greed, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
+    job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
     job_snapshot_qtr_consensus, job_earnings_surprise_briefing, job_earnings_reconcile, job_collect_exports,
     job_earnings_stage, job_collect_backlog, job_financials_catchup,
 )
@@ -224,6 +224,8 @@ def run_scheduler():
     schedule.every().day.at("17:30").do(job_leading_stocks)            # 주도주 탐색기 스코어 계산
     schedule.every().day.at("18:20").do(job_collect_investor_market)   # KIS 시장별 투자자매매동향 (장마감 확정 후, 시황 카드)
     schedule.every().day.at("18:22").do(job_collect_fear_greed)        # 한국 피어앤그리드 원재료 (옵션 풋/콜은 당일 값만 → 거래일 저녁 필수)
+    schedule.every().day.at("21:05").do(job_kr_ktb_yields)             # 국고채 5·10년 금리(ECOS) 다시 받기 — 그날 값이 늦게 올라올 때
+    schedule.every().day.at("07:55").do(job_kr_ktb_yields)             # 〃 다음 날 아침 (피어앤그리드 새 식 금리차 10%)
     schedule.every().day.at("18:30").do(job_market_summary)            # 투자포인트 요약 생성 (18:15 수급 확정 후)
     schedule.every().day.at("18:00").do(_threaded(job_naver_report))
     schedule.every().day.at("18:30").do(_threaded(job_daily_closing)) # 마감 브리핑 — 18:30 재무수집·시장요약과 병렬

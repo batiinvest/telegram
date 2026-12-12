@@ -1481,6 +1481,22 @@ def job_collect_fear_greed():
         mark_failed(e)
 
 
+@_job()
+def job_kr_ktb_yields():
+    """매일 21:05 · 07:55 — 국고채 5년 · 10년 금리(ECOS 817Y002 = 금투협 최종호가수익률)만 다시 받기.
+    18:22 피어앤그리드 잡 안에서도 받지만 ECOS가 그날 값을 늦게 올릴 수 있어 저녁 · 다음 날 아침에 한 번 더
+    (휴장일에도 돈다 — 금요일 값이 토요일에 올라와도 받게. 같은 한 줄을 덮어써서 몇 번 돌아도 같다).
+    시황 피어앤그리드 새 식(원본 v11.82, 금리차 10%)이 쓴다. 키(.env ECOS_API_KEY)가 없으면 조용히 건너뜀."""
+    try:
+        import collect_fear_greed
+        n = collect_fear_greed.collect_ktb_yields()
+        if n:
+            logging.info(f"=== [국고채금리] 완료: {n}일 ===")
+    except Exception as e:
+        logging.error(f"❌ [국고채금리] 오류: {e}")
+        mark_failed(e)
+
+
 @_job(holiday=True)
 def job_portfolio_nav():
     """평일 16:30 — 투자노트(원본 포트폴리오 표) 순자산·기준가 일별 기록. 정규장 종가(15:45 수집) 뒤.
@@ -1663,6 +1679,7 @@ _RETRYABLE_JOBS = {
     'job_collect_investor_trend_ranked': job_collect_investor_trend_ranked,
     'job_collect_investor_market':  job_collect_investor_market,
     'job_collect_fear_greed':       job_collect_fear_greed,
+    'job_kr_ktb_yields':            job_kr_ktb_yields,
     'job_flow_empty':               job_flow_empty,
     'job_krx_buy':                  job_krx_buy,
     'job_sio':                      job_sio,
