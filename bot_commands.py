@@ -501,7 +501,8 @@ def _run_inactive_menu(chat_id, uid, force=False):
             _send_inactive_menu(_cid, rooms, total, None)
         except Exception as _se:
             log.error(f"[cmd] 미접속 스캔 오류: {_se}")
-            _post('sendMessage', chat_id=_cid, text="스캔 중 오류가 발생했습니다.")
+            _post('sendMessage', chat_id=_cid,
+                  text=str(_se) if type(_se).__name__ == 'SessionExpired' else "스캔 중 오류가 발생했습니다.")
     threading.Thread(target=_scan_worker, args=(chat_id,), daemon=True).start()
 
 
@@ -530,8 +531,12 @@ def _run_ban(chat_id, uid, query):
             cands = _ik.search_members_by_name(q)
         except Exception as e:
             log.error('[cmd] 이름검색 오류: ' + str(e))
-            _post('sendMessage', chat_id=chat_id,
-                  text='⚠️ 이름 검색 중 오류가 발생했습니다. 숫자 id 또는 @아이디로 시도하세요.')
+            if type(e).__name__ == 'SessionExpired':   # 관리자 계정 로그인 풀림 — 재로그인 안내
+                txt = (str(e) + chr(10) + chr(10) + '지금은 숫자 id 또는 @아이디로 차단하거나, '
+                       + '그룹에서 그 글에 답장으로 /차단 을 보내면 됩니다.')
+            else:
+                txt = '⚠️ 이름 검색 중 오류가 발생했습니다. 숫자 id 또는 @아이디로 시도하세요.'
+            _post('sendMessage', chat_id=chat_id, text=txt)
             return
         if not cands:
             _post('sendMessage', chat_id=chat_id, parse_mode='HTML',

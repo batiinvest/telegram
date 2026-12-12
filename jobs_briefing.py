@@ -191,6 +191,26 @@ def job_pro_channel_check():
         mark_failed(e)
 
 
+@_job()
+def job_telethon_session_check():
+    """매일 09:02 — 관리자 계정(Telethon) 세션 점검. 로그아웃이면 관리자 DM으로 재로그인 안내.
+    10-29~12-12 세션이 풀린 걸 모른 채 지내다 스팸 대응 중 이름 검색이 막혀서야 알았다."""
+    try:
+        import inactive_kick as _ik
+        ok = _ik.session_ok()
+    except Exception as e:
+        logging.warning(f"⚠️ [관리자 세션] 점검 실패: {e}")
+        return
+    if ok is None:
+        logging.warning("⚠️ [관리자 세션] 텔레그램 접속 실패 — 오늘은 판단 보류")
+        return
+    logging.info(f"🔐 [관리자 세션] {'정상' if ok else '로그아웃 — 관리자에게 알림'}")
+    if not ok:
+        admin = _get_admin_chat_id()
+        if admin:
+            _send_logged(admin, "관리자 세션 점검", _ik.RELOGIN_HINT + "\n\n(매일 09:02 점검 · 로그인할 때까지 매일 알립니다)")
+
+
 def _hhmm(ts) -> str:
     """job_runs.finished_at(timestamptz)은 PostgREST가 UTC로 돌려준다 — KST로 변환.
     구: 문자열을 그대로 잘라 써서 요약 시각이 9시간 밀려 표시됐다."""

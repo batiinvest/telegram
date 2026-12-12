@@ -16,11 +16,13 @@
 import os
 import sys
 import time
+import logging
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 
 import requests
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 from supabase import create_client
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
@@ -30,7 +32,8 @@ from telethon.tl.types import (
 )
 from telethon.tl.types import ChannelParticipantsAdmins
 
-load_dotenv("/home/kjhofone/.env")
+_ENV_PATH = "/home/kjhofone/.env"
+load_dotenv(_ENV_PATH)
 
 INACTIVE_DAYS = 5
 KICK_SLEEP = 1.5          # 강퇴 간 간격(초) — 계정 보호
@@ -40,12 +43,56 @@ REPORT_PATH = "/home/kjhofone/logs/inactive_kick_report.txt"
 
 _API_ID = int(os.environ["TELETHON_API_ID"])
 _API_HASH = os.environ["TELETHON_API_HASH"]
-_SESSION = os.environ["TELETHON_SESSION"]
+_SESSION = os.environ.get("TELETHON_SESSION", "")
 _BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 
 # 마지막 스캔 후보 캐시 (메뉴 강퇴에 사용)
 _LAST = {"ts": None, "rooms": {}, "total": 0}
 _LOCK = threading.Lock()
+
+RELOGIN_HINT = ("🔐 관리자 계정(@BatiInvestment) 로그인이 풀려 있어 미접속 강퇴·이름 검색을 쓸 수 없습니다.\n"
+                "서버에서 다시 로그인하세요: python3 scripts/telethon_relogin.py\n"
+                "로그인하면 봇 재시작 없이 바로 적용됩니다.")
+
+
+class SessionExpired(RuntimeError):
+    """관리자 계정 Telethon 세션이 로그아웃 상태 — 재로그인 필요."""
+
+
+def _current_session():
+    """.env를 매번 다시 읽는다 — 재로그인 스크립트가 바꾼 세션을 봇 재시작 없이 쓴다."""
+    try:
+        s = (dotenv_values(_ENV_PATH).get("TELETHON_SESSION") or "").strip()
+    except Exception:
+        s = ""
+    return s or _SESSION
+
+
+@contextmanager
+def _client():
+    """인증된 Telethon 클라이언트. 로그아웃 상태면 바로 SessionExpired.
+    예전 `with TelegramClient(...)`는 start()가 전화번호 input()을 기다려,
+    입력이 없는 봇 서비스에선 'EOF when reading a line'으로만 실패했다(12-12)."""
+    client = TelegramClient(StringSession(_current_session()), _API_ID, _API_HASH)
+    client.connect()
+    try:
+        if not client.is_user_authorized():
+            raise SessionExpired(RELOGIN_HINT)
+        yield client
+    finally:
+        client.disconnect()
+
+
+def session_ok():
+    """세션 점검 — True 로그인됨 · False 로그아웃 · None 접속 실패(판단 보류)."""
+    try:
+        with _client():
+            return True
+    except SessionExpired:
+        return False
+    except Exception as e:
+        logging.warning(f"[inactive_kick] 세션 점검 접속 실패: {type(e).__name__}: {e}")
+        return None
 
 
 def _sb():
@@ -129,7 +176,7 @@ def scan_candidates():
     cutoff = datetime.now(timezone.utc) - timedelta(days=INACTIVE_DAYS)
     out = {}
     total = 0
-    with TelegramClient(StringSession(_SESSION), _API_ID, _API_HASH) as client:
+    with _client() as client:
         me_id = client.get_me().id
         for r in rooms:
             try:
@@ -199,7 +246,7 @@ def kick_cached(room_id):
     cutoff = datetime.now(timezone.utc) - timedelta(days=INACTIVE_DAYS)
     exempt = _exempt_ids()
     done = total = 0
-    with TelegramClient(StringSession(_SESSION), _API_ID, _API_HASH) as client:
+    with _client() as client:
         for rid, info in targets:
             if not info:
                 continue
@@ -244,7 +291,7 @@ def scan_and_kick(dry_run=True):
     started = datetime.now(timezone.utc)
     lines = []
     total_seen = total_kick = total_done = 0
-    with TelegramClient(StringSession(_SESSION), _API_ID, _API_HASH) as client:
+    with _client() as client:
         me_id = client.get_me().id
         for r in rooms:
             tag = f"{r['name']}({r['status']})"
@@ -352,7 +399,7 @@ def search_members_by_name(query, limit=8, deep=True):
     ql = q.lower()
     found = {}
     rooms = _all_search_rooms()
-    with TelegramClient(StringSession(_SESSION), _API_ID, _API_HASH) as client:
+    with _client() as client:
         # 1) 빠른 서버측 prefix 검색
         for cid, nm in rooms:
             try:

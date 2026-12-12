@@ -4,7 +4,7 @@
 대화식: 전화번호·인증 코드·2단계 비밀번호는 사용자가 터미널에서 직접 입력한다.
 새 세션 문자열은 화면에 찍지 않고 .env 의 TELETHON_SESSION 줄만 교체한다(.env 백업 후).
 끝나면 /tmp/telethon_relogin.done 에 결과(ok/fail, 계정 id)만 남긴다 — 비밀값 없음.
-적용하려면 봇 재시작 필요(모듈이 import 시점에 세션을 읽음).
+봇 재시작은 필요 없다 — inactive_kick._client()가 쓸 때마다 .env를 다시 읽는다(12-12부터).
 
     python3 scripts/telethon_relogin.py
 """
