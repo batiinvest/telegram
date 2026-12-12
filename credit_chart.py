@@ -1,7 +1,7 @@
 """
 credit_chart.py — 신용융자 잔고 차트 텔레그램 발송
 ──────────────────────────────────────────────────
-credit_balance_history(KOFIA, 매일 10:30 수집)에서 최근 3달을 읽어
+credit_balance_history(금융투자협회 통계, 평일 19:00 · 10:30 수집)에서 최근 3달을 읽어
 코스피·코스닥 이중축 차트 PNG를 그려 본방으로 sendPhoto 발송.
 
 중복 방지: sent_credit_chart.txt(gitignore)에 마지막 발송 base_date 기록 —
@@ -111,7 +111,7 @@ def _last_sent() -> str:
 
 
 def run(force: bool = False, chat_id: str = None) -> bool:
-    """신규 기준일이 있으면 차트 발송. 발송했으면 True."""
+    """신규 기준일이 있으면 차트 발송. 발송했으면 True, 보낼 게 없으면 False, 발송 실패는 RuntimeError."""
     rows = _load_rows()
     if len(rows) < 2:
         log.warning('[신용잔고차트] 데이터 부족(%d행) — 발송 생략', len(rows))
@@ -131,9 +131,8 @@ def run(force: bool = False, chat_id: str = None) -> bool:
         files={'photo': ('credit_balance.png', png, 'image/png')},
         timeout=30)
     ok = r.status_code == 200 and r.json().get('ok')
-    if not ok:
-        log.error('[신용잔고차트] 발송 실패: %s %s', r.status_code, r.text[:300])
-        return False
+    if not ok:   # 잡(job_collect_credit_balance)이 실패로 기록하도록 올린다 — 마커는 안 쓰므로 다음 실행이 다시 보낸다
+        raise RuntimeError('[신용잔고차트] 발송 실패: %s %s' % (r.status_code, r.text[:300]))
 
     log.info('[신용잔고차트] %s 기준 발송 완료 → %s', latest, target)
     if not is_test:                      # 테스트 발송은 마커를 건드리지 않음

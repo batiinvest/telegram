@@ -1588,21 +1588,28 @@ def job_collect_backlog():
 
 @_job(holiday=True)
 def job_collect_credit_balance():
-    """평일 저녁 (19:00, +10:30 보정) — KOFIA 신용공여 잔고(신용거래융자 등) 수집.
+    """평일 저녁 (19:00, +10:30 보정) — 신용공여 잔고(신용거래융자 등) 수집 → 새 기준일이면 본방 차트.
     직전 영업일분이 당일 오후 발표되므로(2026-07-22 실측) 저녁 실행이 본 수집,
-    발표가 밀린 날은 다음날 10:30 보정 실행이 회수한다. 14일 윈도 멱등 upsert."""
+    발표가 밀린 날은 다음날 10:30 보정 실행이 회수한다. 14일 윈도 멱등 upsert.
+    출처: data.go.kr 금융위 「금융투자협회종합통계정보」(키 .env DATA_GO_KR_KEY) → 안 되면 KOFIA freesis.
+    freesis가 2026-11-27 저녁부터 서버(미국 IP)를 막았는데, 예전엔 여기서 로그만 남겨 job_runs에
+    ok=True(30초 타임아웃)로 찍혀 2주 넘게 몰랐다(12-12 발견) — 이제 출처 실패 · 0건 · 값 이상 ·
+    최신일 멈춤(collect_credit_balance가 예외로 올림)과 차트 발송 실패를 실패로 기록한다.
+    차트는 수집 성공과 따로 돈다 — 수동 백필로 새 기준일이 생긴 날도 다음 실행에 나간다."""
     try:
         logging.info("💳 [신용잔고] collect_credit_balance 실행 시작")
         import collect_credit_balance
         n = collect_credit_balance.run()
         logging.info(f"=== [신용잔고] 완료: {n}건 upsert ===")
-        try:
-            import credit_chart
-            credit_chart.run()   # 신규 기준일이 있을 때만 본방 차트 발송
-        except Exception as e:
-            logging.error(f"❌ [신용잔고차트] 발송 오류: {e}")
     except Exception as e:
         logging.error(f"❌ [신용잔고] 오류: {e}")
+        mark_failed(e)
+    try:
+        import credit_chart
+        credit_chart.run()   # 신규 기준일이 있을 때만 본방 차트 발송
+    except Exception as e:
+        logging.error(f"❌ [신용잔고차트] 발송 오류: {e}")
+        mark_failed(e)
 
 
 @_job()
