@@ -1509,6 +1509,21 @@ def job_collect_active_etf():
         mark_failed(e)
 
 
+@_job(holiday=True)
+def job_kr_etf_shares():
+    """평일 저녁 (19:40) — 한국 ETF 좌수증가 Top30 → market_snapshot(kind='kr_etf_shares') (화면 'ETF 좌수증가').
+    원본 v11.70 run_etf_share_top30과 같은 계산. KRX 'ETF 전종목 시세' 상장좌수 최근 6거래일(로그인). 같은 기준일은 덮어씀."""
+    try:
+        logging.info("📈 [ETF좌수] collect_etf_shares 실행 시작")
+        import collect_etf_shares
+        r = collect_etf_shares.run()
+        p = r.get('payload') or {}
+        logging.info(f"=== [ETF좌수] 완료: {r.get('date')} · {p.get('sort_basis')} Top{len(p.get('table') or [])} ===")
+    except Exception as e:
+        logging.error(f"❌ [ETF좌수] 오류: {e}")
+        mark_failed(e)
+
+
 @_job()
 def job_collect_exports():
     """매일 10:10 — 관세청 품목·국가·시군구 월별 수출입(최근 3개월) 저장 (화면 '수출 데이터' 페이지).
