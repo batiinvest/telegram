@@ -181,7 +181,56 @@ def run(days: int = 20) -> int:
                      last, call_vol, put_vol, put_vol / call_vol)
     else:
         log.info("[피어앤그리드] 오늘(%s)은 거래일 아님 — 옵션 거래량 건너뜀 (최신 %s)", today, last)
+    try:
+        collect_ktb_yields(sb)            # 원본 v11.82 새 식의 국고채 금리(ECOS 키가 있을 때만)
+    except Exception as e:
+        log.warning("[피어앤그리드] 국고채 금리 수집 실패: %s", e)
     return n
+
+
+# ── 국고채 5년 · 10년 금리(연%) — 원본 v11.82 새 식의 BondDiff = 10년 − 5년 금리 ───────────────
+#   원본은 원저자 엑셀의 '국고채 5년 금리' · '국고채 10년 금리'(DataGuide). 여기서는 한국은행 ECOS 817Y002
+#   '시장금리(일별)' — 금융투자협회 최종호가수익률과 같은 값. 키 = .env ECOS_API_KEY(사용자가 넣음, 로그에선 자동으로 가려짐).
+#   fear_greed_daily에 칸을 더하지 않고(DDL 없이) market_snapshot(kind='kr_ktb_yields') 한 줄에 전체 이력을 둔다 —
+#   화면(fear-greed.js)이 날짜로 맞춰 쓴다. ECOS는 그날 값을 저녁~다음 날 올리므로 저녁 잡 · 다음 실행이 채운다.
+KTB_KIND = 'kr_ktb_yields'
+KTB_ITEMS = (('y5', '010200001'), ('y10', '010210000'))      # 817Y002 국고채(5년) · 국고채(10년)
+KTB_START = '20180101'
+ECOS_URL = 'https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/100000/817Y002/D/{start}/{end}/{item}'
+
+
+def collect_ktb_yields(sb=None, start: str = KTB_START) -> int:
+    """ECOS 국고채 5년 · 10년 일별 금리 → market_snapshot(kind='kr_ktb_yields'). 반환: 날짜 수(키 없으면 0)."""
+    import os
+    import requests
+    key = (os.environ.get('ECOS_API_KEY') or '').strip()
+    if not key:
+        log.info("[피어앤그리드] ECOS_API_KEY 없음 — 국고채 금리 건너뜀")
+        return 0
+    sb = sb or get_supabase_client()
+    end = _kst_today().strftime('%Y%m%d')
+    series = {}
+    for col, item in KTB_ITEMS:
+        r = requests.get(ECOS_URL.format(key=key, start=start, end=end, item=item), timeout=30)
+        d = r.json()
+        rows = (d.get('StatisticSearch') or {}).get('row') or []
+        if not rows:
+            msg = (d.get('RESULT') or {}).get('MESSAGE') or (d.get('StatisticSearch') or {}).get('RESULT', {}).get('MESSAGE') or ''
+            raise RuntimeError(f"ECOS {item} 빈 응답: {msg}")
+        series[col] = {x['TIME']: float(x['DATA_VALUE']) for x in rows if x.get('DATA_VALUE') not in (None, '')}
+    days = sorted(set(series['y5']) & set(series['y10']))
+    if not days:
+        raise RuntimeError('ECOS 국고채 5년 · 10년 공통 날짜가 없습니다')
+    iso = [f'{t[:4]}-{t[4:6]}-{t[6:]}' for t in days]
+    payload = {'src': 'ECOS 817Y002 시장금리(일별) — 국고채 5년 010200001 · 10년 010210000 (연%)',
+               'dates': iso, 'y5': [series['y5'][t] for t in days], 'y10': [series['y10'][t] for t in days]}
+    sb.table('market_snapshot').upsert({'kind': KTB_KIND, 'base_date': iso[-1], 'payload': payload,
+                                        'updated_at': datetime.now(timezone.utc).isoformat()},
+                                       on_conflict='kind,base_date').execute()
+    sb.table('market_snapshot').delete().eq('kind', KTB_KIND).lt('base_date', iso[-1]).execute()   # 한 줄만 둔다
+    log.info("[피어앤그리드] 국고채 금리 %d일 (%s~%s, 최신 5년 %.3f · 10년 %.3f)",
+             len(iso), iso[0], iso[-1], payload['y5'][-1], payload['y10'][-1])
+    return len(iso)
 
 
 def backfill(start_yyyymmdd: str) -> int:
@@ -216,5 +265,7 @@ if __name__ == '__main__':
         backfill(sys.argv[i + 1] if len(sys.argv) > i + 1 else '20250401')
     elif '--seed-options' in sys.argv:
         seed_options(sys.argv[sys.argv.index('--seed-options') + 1])
+    elif '--ktb' in sys.argv:            # 국고채 5년 · 10년 금리만(ECOS) — 키를 넣은 뒤 한 번
+        collect_ktb_yields()
     else:
         run()
