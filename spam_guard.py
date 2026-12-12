@@ -10,7 +10,13 @@
      · 여러 계정이 같은 문구를 3개 방 이상(뉴스 링크 제외) → 자동 삭제
      · 한 계정이 같은 문구를 3개 방 이상(뉴스 링크 제외)   → 알림만(삭제 버튼)
    같은 문구는 묶음(burst) 하나로 관리자 알림 1건에 모으고, 계정·방이 늘면 그 알림을 수정,
-   처리 안 된 채 계속되면 30분마다 새로 알린다. 수정된 메시지는 ①②만 검사한다.
+   처리 안 된 채 계속되면 30분마다 새로 알린다. 수정된 메시지는 ①②④⑤만 검사한다.
+  ④ '채팅방 이전' 사칭 문구 — 해킹된 회원 계정이 계정 탈취용 봇 앱으로 끌어들이는 피싱(2026-12-12)
+     · 모양이 같은 키릴·그리스 문자(Chаt)는 라틴으로 바꾼 뒤 본다
+     · 봇 앱 링크나 '버튼' 언급이 함께 있으면 → 자동 삭제 + 79개 방 자동 차단(알림에 해제 버튼)
+     · 문구만 있으면                           → 자동 삭제(차단은 버튼)
+  ⑤ 텔레그램 봇 앱 링크(t.me/…bot, ?startapp) — 링크 미리보기(link_preview_options)까지 본다.
+     우리 봇과 .env SPAM_ALLOWED_BOTS(콤마)는 제외 → 자동 삭제(차단은 버튼)
 제외: 봇, 각 방 관리자(캐시), 화이트리스트(관리자 본인·스태프).
 실제 차단은 봇 banChatMember (관리자 콜백 SPAM|ban/banall/fban).
 """
@@ -55,6 +61,33 @@ def _exempt_ids():
 # ── 탐지 패턴 ──────────────────────────────────────────────
 _INVITE_RE = re.compile(r"(t\.me/\+|t\.me/joinchat|telegram\.me/joinchat|tg://join)", re.IGNORECASE)
 _KAKAO_RE = re.compile(r"(open\.kakao\.com|openchat|오픈\s*채팅|오픈\s*카톡)", re.IGNORECASE)
+
+# ④ '채팅방 이전' 사칭 — 방마다 방 이름을 넣어 문구가 달라 도배 묶음에 안 걸린다
+_MOVE_RE = re.compile(
+    r"채팅방.{0,40}?이전\s*(?:됩니다|합니다|했습니다|되었습니다|됐습니다|돼요|해요|중)"
+    r"|새\s*(?:채팅방으로|채널로)\s*(?:이동|옮)"
+    r"|\bour\s+chat\b.{0,60}?\b(?:is|has)\s+(?:moving|moved)\b",
+    re.IGNORECASE | re.DOTALL)
+_BUTTON_RE = re.compile(r"버튼|\bbutton\b", re.IGNORECASE)
+# 필터를 피하려고 섞는 모양 같은 문자 → 라틴, 보이지 않는 문자는 지움 (검사용 사본에만)
+_HOMOGLYPHS = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i", "ј": "j",
+    "ѕ": "s", "ԁ": "d", "һ": "h", "ӏ": "l", "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M",
+    "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
+    "ο": "o", "α": "a", "ρ": "p", "ν": "v", "ι": "i", "κ": "k", "τ": "t", "Α": "A", "Β": "B",
+    "Ε": "E", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T",
+    "Χ": "X", "Υ": "Y", "Ζ": "Z",
+})
+_INVISIBLE_RE = re.compile("[­​-‏⁠-⁤﻿]")
+
+# ⑤ 텔레그램 봇 앱 링크 — 봇 사용자명은 반드시 'bot'으로 끝난다
+_TG_LINK_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/\S+|tg://resolve\?\S+", re.IGNORECASE)
+_TG_NAME_RE = re.compile(r"(?:t\.me|telegram\.me|telegram\.dog)/([A-Za-z0-9_]{3,})|domain=([A-Za-z0-9_]{3,})", re.IGNORECASE)
+_STARTAPP_RE = re.compile(r"[?&](?:startapp|startattach)\b", re.IGNORECASE)
+
+_R_PHISH_BAN = "채팅방 이전 사칭 피싱(봇 앱 유도)"
+_R_PHISH = "채팅방 이전 사칭 문구"
+_R_BOTAPP = "텔레그램 봇 앱 링크"
 
 # 뉴스/정상 도메인 — 다중방 도배 판정에서 제외 (정상 뉴스 공유 오탐 방지)
 _NEWS_DOMAINS = (
@@ -150,7 +183,8 @@ def _who(frm):
 
 
 def _hidden_urls(message):
-    """글자에 숨긴 링크(text_link)·버튼 링크 — 화면 글자엔 안 보이는 URL."""
+    """글자에 숨긴 링크(text_link)·버튼 링크·링크 미리보기 — 화면 글자엔 안 보이는 URL.
+    '채팅방 이전' 피싱은 본문에 URL 없이 미리보기(앱 열기 버튼)만 붙인다."""
     out = []
     for ent in (message.get("entities") or []) + (message.get("caption_entities") or []):
         if ent.get("type") == "text_link" and ent.get("url"):
@@ -159,7 +193,56 @@ def _hidden_urls(message):
         for btn in row:
             if btn.get("url"):
                 out.append(btn["url"])
+    lp = message.get("link_preview_options") or {}
+    if lp.get("url"):
+        out.append(lp["url"])
     return out
+
+
+def _norm(text):
+    """검사용 사본 — 모양 같은 키릴·그리스 문자는 라틴으로, 보이지 않는 문자는 지움."""
+    return _INVISIBLE_RE.sub("", text or "").translate(_HOMOGLYPHS)
+
+
+_own_bots = {"names": set(), "ts": 0.0}
+
+
+def _allowed_bots():
+    """봇 앱 링크 규칙에서 뺄 봇 — 우리 봇(getMe, 하루 캐시) + .env SPAM_ALLOWED_BOTS."""
+    now = time.time()
+    if (not _own_bots["names"] and now - _own_bots["ts"] > 300) or now - _own_bots["ts"] > 86400:
+        _own_bots["ts"] = now
+        me = (_tg("getMe").get("result") or {}).get("username")
+        if me:
+            _own_bots["names"] = {me.lower()}
+    extra = {x.strip().lstrip("@").lower() for x in os.environ.get("SPAM_ALLOWED_BOTS", "").split(",") if x.strip()}
+    return _own_bots["names"] | extra
+
+
+def _bot_app_link(full):
+    """우리 봇이 아닌 봇 앱 링크(t.me/…bot, ?startapp) → 그 링크, 없으면 ''."""
+    allowed = None
+    for m in _TG_LINK_RE.finditer(full or ""):
+        url = m.group(0)
+        nm = _TG_NAME_RE.search(url)
+        name = ((nm.group(1) or nm.group(2) or "") if nm else "").lower()
+        if not (name.endswith("bot") or _STARTAPP_RE.search(url)):
+            continue
+        if allowed is None:
+            allowed = _allowed_bots()
+        if name and name in allowed:
+            continue
+        return url
+    return ""
+
+
+def _phishing(text, links=""):
+    """④⑤ 판정 → 사유(_R_PHISH_BAN·_R_PHISH·_R_BOTAPP) 또는 ''."""
+    t = _norm(text)
+    botlink = _bot_app_link((text or "") + " " + (links or ""))
+    if _MOVE_RE.search(t):
+        return _R_PHISH_BAN if (botlink or _BUTTON_RE.search(t)) else _R_PHISH
+    return _R_BOTAPP if botlink else ""
 
 
 def _record(h, chat_id, uid, msg_id, name, now):
@@ -194,12 +277,15 @@ def _flood_kind(text, chat_id, uid=None, msg_id=None, name=""):
 
 
 def _detect(text, chat_id, uid=None, msg_id=None, name="", links="", track=True):
-    """(is_spam, reason, auto_delete). links=숨은 링크(①② 검사에만), track=False면 도배 집계 안 함."""
+    """(is_spam, reason, auto_delete). links=숨은 링크(①②④⑤ 검사에만), track=False면 도배 집계 안 함."""
     full = (text + " " + links) if links else text
     if _INVITE_RE.search(full):
         return True, "텔레그램 외부 초대링크", True
     if _KAKAO_RE.search(full):
         return True, "카카오 오픈채팅", True
+    phish = _phishing(text, links)
+    if phish:
+        return True, phish, True
     if track and text:
         kind = _flood_kind(text, chat_id, uid, msg_id, name)
         if kind:
@@ -260,12 +346,39 @@ def check_message(scanner, message, edited=False):
         log.info(f"[spam] {'삭제' if auto_delete else '알림'} chat={chat_id} uid={uid} reason={reason}")
         return
     ok = _delete(chat_id, msg_id)
-    _notify_admin(chat, frm, text, reason, ok, msg_id, edited, links)
     _act = '삭제' if ok else '삭제 실패'
+    if reason == _R_PHISH_BAN:
+        # 해킹된 계정은 몇 분 안에 여러 방에 뿌린다 — 79개 방 차단은 리스너를 막지 않게 스레드로,
+        # 같은 계정의 다음 글은 지우기만 하고 알림·차단을 되풀이하지 않는다.
+        with _LOCK:
+            first = time.time() - _auto_banned.get(uid, 0) > _AUTO_BAN_QUIET
+            if first:
+                _auto_banned[uid] = time.time()
+        if first:
+            threading.Thread(target=_auto_ban_and_notify,
+                             args=(chat, frm, text, reason, ok, msg_id, edited, links), daemon=True).start()
+        log.info(f"[spam] {_act}{' + 자동 차단' if first else ''} chat={chat_id} uid={uid} reason={reason}")
+        return
+    _notify_admin(chat, frm, text, reason, ok, msg_id, edited, links)
     log.info(f"[spam] {_act} chat={chat_id} uid={uid} reason={reason}{' (수정됨)' if edited else ''}")
 
 
-def _notify_admin(chat, frm, text, reason, deleted, message_id, edited=False, links=""):
+_auto_banned = {}          # uid -> 자동 차단 시각
+_AUTO_BAN_QUIET = 3600     # 이 시간 안의 같은 계정 글은 지우기만
+
+
+def _auto_ban_and_notify(chat, frm, text, reason, deleted, message_id, edited, links):
+    try:
+        n = ban_all(frm.get("id"))
+    except Exception as e:
+        log.warning(f"[spam] 자동 차단 실패 uid={frm.get('id')}: {e}")
+        n = -1
+    _notify_admin(chat, frm, text, reason, deleted, message_id, edited, links, auto_ban=n)
+    log.info(f"[spam] 자동 차단 완료 uid={frm.get('id')} rooms={n}")
+
+
+def _notify_admin(chat, frm, text, reason, deleted, message_id, edited=False, links="", auto_ban=None):
+    """auto_ban=None: 차단 안 함(버튼) · 숫자: 자동 차단한 방 수(-1=실패)."""
     admin = _get_admin_chat()
     if not admin:
         return
@@ -276,6 +389,9 @@ def _notify_admin(chat, frm, text, reason, deleted, message_id, edited=False, li
     head = "🚫 <b>광고 의심 — 자동 삭제됨</b>" if deleted else "⚠️ <b>광고 의심 — 자동 삭제 실패(봇 권한 확인)</b>"
     if edited:
         head += " (수정된 메시지)"
+    if auto_ban is not None:
+        head += _NL + ("🚫 <b>모든 방 자동 차단(" + str(auto_ban) + "개 방)</b>" if auto_ban >= 0
+                       else "⚠️ 자동 차단 실패 — 아래 버튼으로 다시 차단")
     body = (head + _NL + _NL
             + "방: <b>" + _esc(title) + "</b>" + _NL
             + "발신: " + _esc(_who(frm)) + " (id <code>" + str(uid) + "</code>)" + _NL
@@ -283,12 +399,17 @@ def _notify_admin(chat, frm, text, reason, deleted, message_id, edited=False, li
             + "내용: " + _esc(text[:300]))
     if links:
         body += _NL + "숨은 링크: " + _esc(links[:200])
+    if reason in (_R_PHISH_BAN, _R_PHISH, _R_BOTAPP):
+        body += (_NL + _NL + "ℹ️ 해킹된 회원 계정일 수 있습니다. 계정을 되찾고 연락하면 ♻️ 차단 해제로 풀어 주세요.")
     row = []
     if not deleted:
         row.append({"text": "🗑 삭제", "callback_data": "SPAM|del|" + str(cid) + "|" + str(message_id)})
-    row.append({"text": "🚫 이 방 차단", "callback_data": "SPAM|ban|" + str(uid) + "|" + str(cid)})
-    row.append({"text": "🚫 전체 차단", "callback_data": "SPAM|banall|" + str(uid)})
-    row.append({"text": "✅ 정상", "callback_data": "SPAM|ok"})
+    if auto_ban is not None and auto_ban >= 0:
+        row.append({"text": "♻️ 차단 해제", "callback_data": "SPAM|unban|" + str(uid)})
+    else:
+        row.append({"text": "🚫 이 방 차단", "callback_data": "SPAM|ban|" + str(uid) + "|" + str(cid)})
+        row.append({"text": "🚫 전체 차단", "callback_data": "SPAM|banall|" + str(uid)})
+        row.append({"text": "✅ 정상", "callback_data": "SPAM|ok"})
     _tg("sendMessage", chat_id=admin, parse_mode="HTML", text=body,
         reply_markup={"inline_keyboard": [row]}, disable_web_page_preview=True)
 

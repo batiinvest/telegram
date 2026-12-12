@@ -217,3 +217,94 @@ def test_edited_message_with_hidden_link_deleted(fake_tg):
     SG.check_message(None, m, edited=True)
     assert ("deleteMessage", {"chat_id": -1, "message_id": 8}) in fake_tg
     assert "수정된 메시지" in [p for k, p in fake_tg if k == "sendMessage"][0]["text"]
+
+
+# ── ④⑤ '채팅방 이전' 사칭 피싱 · 봇 앱 링크 (2026-12-12) ─────────────────
+# 실제 문구 — 'Chаt'·'Сhat'의 а·С는 키릴 문자, 링크는 본문에 없이 미리보기에만 붙었다.
+_KO_MOVE = "📢 채팅방(디앤디파마텍 Chаt)이 이전됩니다!\n\n👇 아래 버튼을 눌러 새 채팅방으로 이동해 주세요."
+_EN_MOVE = "‼️ Our chаt« 바티인베스트 Chat» is moving ‼️\n\nTo соntinue our conversation, plеаse use the button below."
+_APP = "https://t.me/ARSENHW_bot?startapp=default&v=2"
+
+
+@pytest.mark.parametrize("text, links, reason", [
+    (_KO_MOVE, "", SG._R_PHISH_BAN),                       # 문구 + '버튼' 언급
+    (_KO_MOVE, _APP, SG._R_PHISH_BAN),
+    (_EN_MOVE, "", SG._R_PHISH_BAN),                       # 영어판(키릴 섞임)
+    ("채팅방이 이전됩니다. 공지 확인하세요", "", SG._R_PHISH),    # 문구만 → 삭제, 차단은 버튼
+    ("좋은 정보", _APP, SG._R_BOTAPP),                       # 미리보기 링크만
+    ("여기 https://t.me/sdafkdaskfdaskdbot&v=2", "", SG._R_BOTAPP),
+    ("봇 t.me/WiFiHackerrrrBot 써보세요", "", SG._R_BOTAPP),
+])
+def test_detect_move_phishing(text, links, reason):
+    assert SG._detect(text, 111, links=links, track=False) == (True, reason, True)
+
+
+@pytest.mark.parametrize("text", [
+    "채팅방 이전 대화 다시 보세요",                 # '이전' = 앞의
+    "이전에 채팅방에서 말한 것처럼 실적이 좋네요",
+    "본사가 판교로 이전됩니다",
+    "the chat is moving fast today",
+    "공지 채널 https://t.me/hankyungnews/1234 참고",
+    "https://t.me/s/batiinvest/100",
+    "AI 챗봇 관련주 chatbot 테마",
+])
+def test_detect_move_phishing_no_false_positive(text):
+    assert SG._detect(text, 111, track=False) == (False, "", False)
+
+
+def test_bot_app_link_allows_own_bots(monkeypatch):
+    monkeypatch.setenv("SPAM_ALLOWED_BOTS", "@BatiInvestBot, other_bot")
+    monkeypatch.setattr(SG, "_own_bots", {"names": set(), "ts": 0.0})
+    monkeypatch.setattr(SG, "_tg", lambda m, **p: {})
+    assert SG._bot_app_link("https://t.me/batiinvestbot?start=x") == ""
+    assert SG._bot_app_link("https://t.me/Other_Bot") == ""
+    assert SG._bot_app_link("https://t.me/evil_bot?startapp=1") == "https://t.me/evil_bot?startapp=1"
+
+
+def test_hidden_urls_include_link_preview():
+    m = {"text": "x", "link_preview_options": {"url": _APP}}
+    assert SG._hidden_urls(m) == [_APP]
+
+
+class _SyncThread:
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None):
+        self._t, self._a, self._k = target, args, kwargs or {}
+
+    def start(self):
+        self._t(*self._a, **self._k)
+
+
+def test_move_phishing_deletes_bans_all_once(fake_tg, monkeypatch):
+    """해킹 계정이 여러 방에 뿌림 → 매번 삭제, 79개 방 차단·알림은 계정당 한 번, 알림엔 해제 버튼."""
+    monkeypatch.setattr(SG.threading, "Thread", _SyncThread)
+    SG._auto_banned.clear()
+    SG.check_message(None, _msg(-1, 801, 11, _KO_MOVE))
+    SG.check_message(None, _msg(-2, 801, 12, _KO_MOVE.replace("디앤디파마텍", "루닛")))
+    deleted = {(p["chat_id"], p["message_id"]) for m, p in fake_tg if m == "deleteMessage"}
+    assert deleted == {(-1, 11), (-2, 12)}
+    bans = [p for m, p in fake_tg if m == "banChatMember"]
+    assert {p["chat_id"] for p in bans} == {-1, -2, -3, "@industry"} and len(bans) == 4
+    sends = [p for m, p in fake_tg if m == "sendMessage"]
+    assert len(sends) == 1 and "자동 차단(4개 방)" in sends[0]["text"]
+    assert sends[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "SPAM|unban|801"
+
+
+def test_move_phishing_room_admin_exempt(fake_tg, monkeypatch):
+    """방 관리자(999)가 진짜로 방을 옮길 때 올린 공지는 건드리지 않는다."""
+    monkeypatch.setattr(SG.threading, "Thread", _SyncThread)
+    SG._auto_banned.clear()
+    SG.check_message(None, _msg(-1, 999, 13, _KO_MOVE))
+    assert not [c for c in fake_tg if c[0] in ("deleteMessage", "banChatMember", "sendMessage")]
+
+
+def test_bot_app_link_only_deletes_and_asks(fake_tg):
+    """봇 앱 링크만 → 삭제 + 알림(차단은 버튼)."""
+    m = _msg(-1, 802, 14, "좋은 정보")
+    m["link_preview_options"] = {"url": _APP}
+    SG.check_message(None, m)
+    assert ("deleteMessage", {"chat_id": -1, "message_id": 14}) in fake_tg
+    assert not [c for c in fake_tg if c[0] == "banChatMember"]
+    send = [p for k, p in fake_tg if k == "sendMessage"][0]
+    assert SG._R_BOTAPP in send["text"]
+    assert [b["callback_data"] for b in send["reply_markup"]["inline_keyboard"][0]] == [
+        "SPAM|ban|802|-1", "SPAM|banall|802", "SPAM|ok"]
