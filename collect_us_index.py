@@ -1,14 +1,15 @@
 """미국 지수·ETF 일별 종가 → us_index_daily (미국 위험신호 · 미국 피어앤그리드 원재료)
 
 [원본] 태린이아빠 Market Dashboard(공개 소스 app.py)
-  · '미국 위험신호' canary()            — QQQ · TIP
+  · '미국 위험신호' canary()            — QQQ · TIP (※ 원본 v11.75부터 위험신호는 인버스 혼용 V2.0 계산을 공유 —
+                                          우리 화면도 12-12부터 collect_us_inverse.py 결과를 쓴다. QQQ · TIP 열은 그대로 저장)
   · '미국 피어앤그리드 오실레이터' FG_SRC — ^GSPC · ^IXIC · ^VIX · ^TNX · ^FVX · HYG · IEF
   둘 다 yfinance Close(auto_adjust=False — 분할만 반영, 배당은 반영하지 않은 종가)를 쓴다.
   피어앤그리드는 2024-01-01부터의 구간 전체로 MinMax를 잡으므로 시작일을 원본과 같게 둔다.
 
 [계산] 여기서는 원재료만 저장하고 계산은 화면(js/us-market.js)이 한다 — 한국 피어앤그리드
   (collect_fear_greed.py → fear-greed.js)와 같은 방식.
-    위험신호 = 종목별 (21 · 63 · 126 · 252거래일 수익률)의 평균. QQQ · TIP 둘 다 양수면 공격, 아니면 방어.
+    (옛) 위험신호 = 종목별 (21 · 63 · 126 · 252거래일 수익률)의 평균 — 12-12부터 화면에서 쓰지 않음.
     피어앤그리드 = 125일 이격 · RSI 10일 · (10년 − 5년 금리) · VIX(역방향) · HYG ÷ IEF 각 20%
                   → 구간 MinMax → EMA20, 오실레이터 = MACD(12, 26) − 시그널 9.
 
