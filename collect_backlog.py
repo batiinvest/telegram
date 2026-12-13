@@ -13,6 +13,8 @@ collect_backlog.py — 정기보고서 '매출 및 수주상황'의 수주잔고
   - 'order_q' · '합계'         분기 수주총액, 백만원 — 원저자 메모 '수주총액기준'(하이록코리아 · 태광 · 성광벤드) · 저스템
   - 'order_ytd' · '합계'       저스템 누적 수주총액(이월 + 신규), 백만원 — order_q 계산용
   - 'order_total' · '합계'     피엔티 누적 수주금액, 백만원 — 원저자 메모 '누적 수주상황임'
+  - 'exact_won' · 위 segment   같은 칸의 원 단위 값(원화만인 칸) — 백만원 반올림으로 원저자 천원 · 원 단위 끝자리가
+                               사라지지 않게(태광 69,722,126천원 · SFA넥셀 242,234,018,730원). 12-13 전 분기는 천원 · 원 단위 15곳만.
 
 읽는 법 — 원저자 엑셀과 맞춘 규칙(12-13 대조: 130곳 × 4Q20~2Q26 중 2,517칸 같음, 남은 차이는 원저자 쪽 사정):
   - 잔고 열: 머리글 '잔고' · '수주잔' · '계약잔액' — 전기말 · 기초 · 이월은 빼고, 수량 · 금액이면 금액, 여럿이면 마지막.
@@ -902,6 +904,7 @@ BASIS = {
     '064350': 'overview',     # 현대로템 — 수주상황 표는 진행률 적용 계약뿐, '1. 사업의 개요' 문장 '수주잔고는 N억원'
 }
 SEGS = (SEG, 'order_q', 'order_ytd', 'order_total')
+WON = 'exact_won'   # 같은 칸의 원 단위 값(category = 위 segment) — 화면 kr-backlog.js가 천원 · 원 단위 회사에 쓴다
 
 
 def seg_of(code):
@@ -990,6 +993,12 @@ def _save(sb, code, y, q, mil, parts=None):
     if seg == SEG:
         # 외화 잔고 원래 금액(천 단위) — 화면이 원저자처럼 달러로 그릴 때(심텍 · 일진전기 · 씨에스윈드 …)
         rows += [_row(code, y, q, 'backlog_native', round(v / 1e3), c) for c, v in (parts or {}).items() if c != 'KRW']
+    # 원 단위 값 — 원화만인 칸만(외화가 섞이면 환율 환산이라 끝자리가 의미 없다). 원화만이던 칸이 바뀌었으면 옛 값을 지운다.
+    if parts and set(parts) == {'KRW'}:
+        rows.append(_row(code, y, q, WON, round(parts['KRW']), seg))
+    else:
+        _db(lambda: sb.table('dart_segment_revenue').delete().eq('stock_code', code).eq('bsns_year', int(y))
+            .eq('quarter', q).eq('segment_type', WON).execute())
     _upsert(sb, rows)
     if seg == 'order_ytd':
         _ytd_to_q(sb, code, y)
