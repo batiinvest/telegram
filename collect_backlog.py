@@ -26,7 +26,8 @@ collect_backlog.py — 정기보고서 '매출 및 수주상황'의 수주잔고
   - 표가 여럿: 같은 회사의 구분 표(국내 · 해외 / 관급 · 민간 · 해외)는 더하고 자회사 · 큰 계약 세부 표는 뺀다.
     별도 표 뒤에 연결 표가 있으면 연결, 본문이 '상세표 수주상황'으로 넘기면 상세표 첫 표.
   - 단위: 표 앞 · 안 '(단위 : …)', 칸 이름 괄호, 칸 속 단위. 외화는 통화별로 모아 기말 환율. 단위를 비웠거나 못 읽으면
-    같은 회사 저장값 크기로 추정. 원문 단위 오기는 보고서별 보정(_UNIT_FIX).
+    같은 회사 저장값 크기로 추정. 원문 단위 오기는 보고서별 보정(_UNIT_FIX). 행마다 끝 칸에 단위를 따로 적은 표
+    (효성중공업 2021~24 법인별 '단위 : 천RMB' 등)는 행 단위대로 통화별로 모아 기말 환율(_row_units).
   - 표 없이 문장만 있으면 '수주잔고는 … N억원'. 회사별 기준은 BASIS.
   - 분기마다 최신 보고서 — 본문이 빈 첨부정정 · 원문 파일 없음(DART 014)이면 그 앞 보고서.
 
@@ -196,7 +197,7 @@ def parse_any(d, near=None, basis='backlog'):
         return None, '수주상황 절 없음'
     if _XII_REF.search(_txt(sec)) and 'xii' not in d:
         return None, '상세표 수주상황 필요(캐시에 없음)'
-    parts, how = _parse_main(sec, d.get('xii') or '', near, basis, tuple(d['period']), d.get('ov') or '')
+    parts, how = _parse_main(sec, d.get('xii') or '', near, basis, tuple(d['period']), d.get('ov') or '', d.get('rno'))
     parts, how = fix_unit(d.get('rno'), parts, how)
     return parts, how + (' [옛 양식]' if old else '')
 
@@ -531,6 +532,74 @@ def _read_fx(grid, unit_txt, end_col=False, basis='backlog'):
     return out, f'통화별 품목 합({", ".join(parts)}) · 단위 {unit_txt}'
 
 
+# 행마다 끝 칸(비고)에 단위를 따로 적은 잔고 표 — 효성중공업 2021 1분기 ~ 2024 사업보고서 '중공업' 부문: 법인별 행이
+# '단위 : 백만원'(효성중공업) · '단위 : 천RMB'(Nantong) · '단위 : 천INR'(India) · '단위 : 천USD'(HICO 2곳), 표 위는
+# '(단위 : 백만원, 천RMB, 천INR, 천USD)'. 예전엔 머리 단위(백만원)로 행을 그냥 더해 4Q24 40,955,803 — 회사가 다음 해
+# 1분기 보고서에 원화로 적은 '전기말 수주잔(2024.12.31)'은 10,828,667백만원(12-13 원본 앱 대조에서 찾음).
+_ROW_UNIT = re.compile(r'^\(?\s*단위\s*[:：]\s*([^)]+?)\s*\)?$')
+# 원문이 행 단위를 안 적은 보고서 — {접수번호: {행 이름 조각: 단위, '*': 나머지 행}}. 효성중공업 2020 사업보고서: 비고 칸 '-',
+# 단위 줄 '백만원, 천RMB, 천INR'(HICO 천USD 빠짐) — 다음 보고서(2021 1분기~)가 같은 법인 행에 '단위 : 천RMB' · '천INR' ·
+# '천USD'를 적고, 2021 반기 HICO '전기말 수주잔(2020.12.31) 101,190'(단위 : 천USD) = 이 보고서 HICO 당기말
+_ROW_UNIT_FIX = {'20210310001217': {'Nantong': '천RMB', 'India': '천INR', 'HICO': '천USD', '*': '백만원'}}
+_CCY_ALIAS = {'RMB': 'CNY'}
+
+
+def _row_tok(u):
+    """행 단위 → (통화, 배수) 또는 None — '천RMB' → ('CNY', 1e3) · '천INR' → ('INR', 1e3) · '백만원' → ('KRW', 1e6).
+    표 머리 단위 읽기(_UNIT_TOKENS)는 그대로 두고 여기서만 RMB · INR까지 읽는다(환율은 fx_history가 통화 이름으로 받음)."""
+    t = _unit_tokens(u)
+    if len(t) == 1:
+        return next(iter(t.items()))
+    m = re.fullmatch(r'(천|백만)?([A-Za-z]{3})(천|백만)?', (u or '').replace(' ', ''))
+    if not m or (m.group(1) and m.group(3)):
+        return None
+    c = m.group(2).upper()
+    return _CCY_ALIAS.get(c, c), {'천': 1e3, '백만': 1e6, None: 1.0}[m.group(1) or m.group(3)]
+
+
+def _row_units(grid, end_col=False, basis='backlog', fix=None):
+    """행마다 단위가 다른 잔고 표 → ({통화: 금액(원 · 외화 1단위)}, 설명) 또는 (None, 이유), 해당 없는 표는 None(원래 길).
+    단위별로 행을 나눠 같은 규칙(_read_table — 부문 기준 · 합친 칸 · 합계 행)으로 읽고 통화별로 모은다 → _to_mil이 기말 환율.
+    fix: _ROW_UNIT_FIX 한 보고서 — 행 단위 칸이 없을 때 행 이름으로 단위를 정한다."""
+    lay = _layout(grid, end_col, basis)
+    if not lay or not lay[2]:
+        return None
+    hdr_n = lay[0]
+    unit_of = {}
+    for i in range(hdr_n, len(grid)):
+        cells = [x for x in grid[i] if (x or '').strip()]
+        if len(cells) >= 2 and any(_num(x) is not None for x in cells[:-1]):
+            mm = _ROW_UNIT.match(cells[-1].strip())
+            if mm:
+                unit_of[i] = re.sub(r'\s+', '', mm.group(1))
+    how0 = '행마다 단위'
+    if len(set(unit_of.values())) < 2:
+        if not fix:
+            return None
+        unit_of = {i: next((u for k, u in fix.items() if k != '*' and k in ' '.join(grid[i][:3])), fix.get('*'))
+                   for i in range(hdr_n, len(grid))}
+        if len(set(unit_of.values())) < 2 or None in unit_of.values():
+            return None
+        how0 = '행 단위 보정(원문에 없음 — 다음 보고서의 같은 법인 행 단위)'
+    parts, notes, how = {}, [], ''
+    for u in dict.fromkeys(unit_of.values()):
+        tok = _row_tok(u)
+        if not tok:
+            return None, f'행 단위 모름 ({u})'
+        ccy, mult = tok
+        v, h = _read_table(grid[:hdr_n] + [grid[i] for i in sorted(unit_of) if unit_of[i] == u], end_col, basis)
+        if v is None:
+            if h == '값 없음':      # 부문 기준(seg:)에 맞는 행이 없는 단위 — 효성중공업 건설 부문만 있는 단위
+                continue
+            return None, f'행 단위 {u} 못 읽음 ({h})'
+        parts[ccy] = parts.get(ccy, 0) + v * mult
+        notes.append(f'{u} {v:,.0f}')
+        how = how or h
+    if not parts:
+        return None, '행 단위 표 값 없음'
+    return parts, f'{how0} — {" · ".join(notes)} ({how})'
+
+
 def _to_mil(parts, period):
     """{통화: 금액} → (백만원, 환율 설명). 외화는 분기 말 기말 환율(fx_history.close_rate — 재무 외화 환산과 같은 출처)."""
     total, notes = 0.0, []
@@ -587,8 +656,8 @@ def _section_ov(xml):
     return xml[ts[k][1]:(ts[k + 1][0] if k + 1 < len(ts) else len(xml))] if k is not None else ''
 
 
-def _parse_main(sec, xii, near, basis, period=None, ov=''):
-    """본문 절(+ 상세표 수주 절) → (parts, how)."""
+def _parse_main(sec, xii, near, basis, period=None, ov='', rno=None):
+    """본문 절(+ 상세표 수주 절) → (parts, how). rno: 보고서별 행 단위 보정(_ROW_UNIT_FIX)용."""
     if basis == 'order_q':
         return _order_q(sec, period)
     if basis == 'overview':
@@ -598,13 +667,13 @@ def _parse_main(sec, xii, near, basis, period=None, ov=''):
         return (parts, how + ' [사업의 개요]') if parts else (None, '사업의 개요에 수주잔고 문장 없음')
     if basis.startswith('sec:'):
         # 원저자 기준이 본문 요약 표인 곳 — 삼성E&A '해외' 행(상세표가 있어도 본문 표)
-        parts, how = parse_section(sec, near, basis[4:])
+        parts, how = parse_section(sec, near, basis[4:], rno)
         return (parts, how + ' [본문 표]') if parts is not None else (None, how)
     if xii and _XII_REF.search(_txt(sec)):
-        parts, how = parse_section(xii, near, basis)
+        parts, how = parse_section(xii, near, basis, rno)
         if parts is not None:
             return parts, how + ' [상세표 수주상황]'
-    return parse_section(sec, near, basis)
+    return parse_section(sec, near, basis, rno)
 
 
 def parse_backlog_ex(xml, near=None, period=None, basis='backlog', rno=None):
@@ -613,7 +682,7 @@ def parse_backlog_ex(xml, near=None, period=None, basis='backlog', rno=None):
     if not sec:
         return None, '수주상황 절 없음', None
     parts, how = _parse_main(sec, _section_xii(xml) if _XII_REF.search(_txt(sec)) else '', near, basis, period,
-                             _section_ov(xml) if basis == 'overview' else '')
+                             _section_ov(xml) if basis == 'overview' else '', rno)
     if parts is None:
         return None, how, None
     parts, how = fix_unit(rno, parts, how)
@@ -767,9 +836,11 @@ def _read_shifted(sec):
     return None, None
 
 
-def parse_section(sec, near=None, basis='backlog'):
+def parse_section(sec, near=None, basis='backlog', rno=None):
     """'수주상황' 절 → ({통화: 금액(원·달러)}, 설명) 또는 (None, 이유).
-    basis='order': 잔고 대신 수주총액(수주금액) 합계 — 원저자 메모 '수주총액 기준' 회사만."""
+    basis='order': 잔고 대신 수주총액(수주금액) 합계 — 원저자 메모 '수주총액 기준' 회사만.
+    rno: 보고서 접수번호 — 원문이 행 단위를 안 적은 보고서 보정(_ROW_UNIT_FIX)."""
+    row_fix = _ROW_UNIT_FIX.get(str(rno or ''))
     found = []          # (parts 또는 None, 설명, 머리글, 앞 표와 사이 글)
     prev_end = 0
     for m in re.finditer(r'<TABLE.*?</TABLE>', sec, re.S | re.I):
@@ -798,6 +869,11 @@ def parse_section(sec, near=None, basis='backlog'):
         # 표 바로 앞 '별도/연결 재무제표 기준' — 신성이엔지 '*별도 재무제표 기준' 표 다음 '*연결 재무제표 기준' 표
         mb = list(re.finditer(r'(별도|연결)\s*(재무제표)?\s*기준', before[-300:]))
         meta = (_labels(tx), sep, mb[-1].group(1) if mb else '', _cat_label(before), before[-400:])
+        # 행마다 끝 칸에 단위를 따로 적은 표(효성중공업 법인별 천RMB · 천INR · 천USD) — 머리 단위보다 먼저
+        ru = _row_units(_grid(tx), end_col, basis, row_fix)
+        if ru is not None:
+            found.append(ru + meta)
+            continue
         # 단위: 표 안 머리 → 없으면 표 바로 앞에서 가장 가까운 것(단위 줄이 따로 작은 표로 붙는 일이 많다)
         units = _UNIT.findall(head) or _UNIT.findall(_txt(sec[max(0, m.start() - 1500):m.start()]))[-1:]
         if units and _unit_factor(units[-1]) is None and not _unit_tokens(units[-1]):
