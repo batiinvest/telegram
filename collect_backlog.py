@@ -13,6 +13,8 @@ collect_backlog.py — 정기보고서 '매출 및 수주상황'의 수주잔고
   - 'order_q' · '합계'         분기 수주총액, 백만원 — 원저자 메모 '수주총액기준'(하이록코리아 · 태광 · 성광벤드) · 저스템
   - 'order_ytd' · '합계'       저스템 누적 수주총액(이월 + 신규), 백만원 — order_q 계산용
   - 'order_total' · '합계'     피엔티 누적 수주금액, 백만원 — 원저자 메모 '누적 수주상황임'
+  - 'backlog_author' · '합계'  원저자가 기간 중간에 기준을 바꾼 4곳(AUTHOR_BASIS)의 그 분기부터 원저자 기준 값, 백만원 —
+                               화면(주요 수주잔고)만 씀. backlog_total은 DART 합계 그대로(동종비교 · 기업 비교)
   - 'exact_won' · 위 segment   같은 칸의 원 단위 값(원화만인 칸) — 백만원 반올림으로 원저자 천원 · 원 단위 끝자리가
                                사라지지 않게(태광 69,722,126천원 · SFA넥셀 242,234,018,730원). 12-13 전 분기는 천원 · 원 단위 15곳만.
 
@@ -593,6 +595,10 @@ def _parse_main(sec, xii, near, basis, period=None, ov=''):
         # '… 수주잔고는 95,229억원을 확보하고 있습니다'(원저자 값과 같음)
         parts, how = _read_text(ov)
         return (parts, how + ' [사업의 개요]') if parts else (None, '사업의 개요에 수주잔고 문장 없음')
+    if basis.startswith('sec:'):
+        # 원저자 기준이 본문 요약 표인 곳 — 삼성E&A '해외' 행(상세표가 있어도 본문 표)
+        parts, how = parse_section(sec, near, basis[4:])
+        return (parts, how + ' [본문 표]') if parts is not None else (None, how)
     if xii and _XII_REF.search(_txt(sec)):
         parts, how = parse_section(xii, near, basis)
         if parts is not None:
@@ -790,7 +796,7 @@ def parse_section(sec, near=None, basis='backlog'):
         prev_end = m.end()
         # 표 바로 앞 '별도/연결 재무제표 기준' — 신성이엔지 '*별도 재무제표 기준' 표 다음 '*연결 재무제표 기준' 표
         mb = list(re.finditer(r'(별도|연결)\s*(재무제표)?\s*기준', before[-300:]))
-        meta = (_labels(tx), sep, mb[-1].group(1) if mb else '', _cat_label(before))
+        meta = (_labels(tx), sep, mb[-1].group(1) if mb else '', _cat_label(before), before[-400:])
         # 단위: 표 안 머리 → 없으면 표 바로 앞에서 가장 가까운 것(단위 줄이 따로 작은 표로 붙는 일이 많다)
         units = _UNIT.findall(head) or _UNIT.findall(_txt(sec[max(0, m.start() - 1500):m.start()]))[-1:]
         if units and _unit_factor(units[-1]) is None and not _unit_tokens(units[-1]):
@@ -833,6 +839,8 @@ def parse_section(sec, near=None, basis='backlog'):
             continue
         found.append(({'KRW': v * f * 1e6}, f'{how} · {unit_note}') + meta)
     ok = [x for x in found if x[0] is not None]
+    if basis in ('major', 'krw_table'):
+        return _pick_author(ok, basis)
     if not ok and basis != 'order' and not any('단위' in x[1] for x in found):   # 단위 빈칸 표는 near로 다시 읽는다
         parts, how = _read_text(sec)
         if parts:
@@ -875,6 +883,17 @@ def parse_section(sec, near=None, basis='backlog'):
     return parts, how
 
 
+def _pick_author(ok, basis):
+    """원저자 기준(AUTHOR_BASIS) 표 하나 — 없으면 (None, 이유): 그 분기는 원저자 기준 값을 안 쓴다(화면은 DART 합계).
+      major      SNT에너지 — '…계약수익금액이 전기 매출액의 5% 이상인 계약별 정보' 표(2026 3분기 보고서엔 이 표가 없다)
+      krw_table  이노스페이스 — 원화 계약 표(단위 백만원 · 모의 발사체 등). 앞 표는 달러 · 유로 · 원화 섞인 발사 서비스"""
+    if basis == 'major':
+        hit = [x for x in ok if re.search(r'5\s*%\s*이상', x[6])]
+        return (dict(hit[0][0]), hit[0][1] + ' · 5% 이상 계약 표') if hit else (None, '5% 이상 계약 표 없음')
+    hit = [x for x in ok if set(x[0]) == {'KRW'}]
+    return (dict(hit[-1][0]), hit[-1][1] + ' · 원화 표만') if hit else (None, '원화 표 없음')
+
+
 # ── 대상 · 회사별 기준 ─────────────────────────────────────────────────────────
 # RESEARCH '주요 수주잔고'(kr-backlog.js) — 원저자 「카페라떼 회원용 일정 및 수주잔고」 '수주잔고' 시트 130곳(시트 순서).
 # 화면 순서 · 이름 · 단위는 kr-backlog.js가 가진다. 회사를 더하거나 빼면 두 곳을 같이 고친다.
@@ -905,6 +924,22 @@ BASIS = {
 }
 SEGS = (SEG, 'order_q', 'order_ytd', 'order_total')
 WON = 'exact_won'   # 같은 칸의 원 단위 값(category = 위 segment) — 화면 kr-backlog.js가 천원 · 원 단위 회사에 쓴다
+
+# 원저자가 기간 중간에 기준을 바꾼 곳 — 그 분기부터 화면(주요 수주잔고)용 값을 원저자 기준으로 따로 'backlog_author'에
+# 저장한다(backlog_total은 DART 합계 그대로). 사용자 결정 12-13 "원저자 기준으로"(3Q26부터도 원저자 기준).
+# 그 분기 앞 · 원저자 단위 실수 칸은 화면 고정 표 KB_AUTHOR(원저자 값).  {코드: ((연도, 분기), 기준)}
+AUTH_SEG = 'backlog_author'
+AUTHOR_BASIS = {
+    '051600': ((2022, 1), 'seg:해외'),    # 한전KPS — 부문 표 '해외' 행(2021은 원저자가 '화력' 행)
+    '100840': ((2025, 3), 'major'),       # SNT에너지 — 5% 이상 계약 표 합계(이월계약잔액 표 말고)
+    '028050': ((2025, 3), 'sec:seg:해외'),   # 삼성E&A — 본문 요약 표 '해외' 행(상세표 해외 합은 2026 1분기에 다름)
+    '462350': ((2025, 2), 'krw_table'),   # 이노스페이스 — 원화 계약 표(백만원) 합계, 원저자는 'USD 1000' 칸에 그대로 적음
+}
+
+
+def _auth_from(code, y, q):
+    ab = AUTHOR_BASIS.get(code)
+    return ab[1] if ab and (int(y), int(str(q)[-1])) >= ab[0] else None
 
 
 def seg_of(code):
@@ -987,7 +1022,16 @@ def _upsert(sb, rows):
             rows, on_conflict='stock_code,bsns_year,quarter,segment_type,category,subcategory').execute())
 
 
-def _save(sb, code, y, q, mil, parts=None):
+def _drop(sb, code, y, q, seg, cat=None):
+    def f():
+        qq = sb.table('dart_segment_revenue').delete().eq('stock_code', code).eq('bsns_year', int(y)) \
+            .eq('quarter', q).eq('segment_type', seg)
+        return (qq.eq('category', cat) if cat else qq).execute()
+    _db(f)
+
+
+def _save(sb, code, y, q, mil, parts=None, auth=None):
+    """auth: 원저자 기준 값(AUTHOR_BASIS 4곳, 그 분기부터) — (백만원, 설명, 통화별) 또는 None(그 기준 표가 없음)."""
     seg = seg_of(code)
     rows = [_row(code, y, q, seg, mil)]
     if seg == SEG:
@@ -997,8 +1041,18 @@ def _save(sb, code, y, q, mil, parts=None):
     if parts and set(parts) == {'KRW'}:
         rows.append(_row(code, y, q, WON, round(parts['KRW']), seg))
     else:
-        _db(lambda: sb.table('dart_segment_revenue').delete().eq('stock_code', code).eq('bsns_year', int(y))
-            .eq('quarter', q).eq('segment_type', WON).execute())
+        _drop(sb, code, y, q, WON, seg)
+    if _auth_from(code, y, q):
+        # 원저자 기준 값 — 그 기준 표가 없는 분기는 지운다(화면은 DART 합계로)
+        if auth and auth[0] is not None:
+            rows.append(_row(code, y, q, AUTH_SEG, auth[0]))
+            if auth[2] and set(auth[2]) == {'KRW'}:
+                rows.append(_row(code, y, q, WON, round(auth[2]['KRW']), AUTH_SEG))
+            else:
+                _drop(sb, code, y, q, WON, AUTH_SEG)
+        else:
+            _drop(sb, code, y, q, AUTH_SEG)
+            _drop(sb, code, y, q, WON, AUTH_SEG)
     _upsert(sb, rows)
     if seg == 'order_ytd':
         _ytd_to_q(sb, code, y)
@@ -1039,22 +1093,24 @@ def _read(code, vers, near):
     그 앞 보고서(12-12 대조: 피엔티 · 동성화인텍 · 대한광통신 첨부정정은 본문 없이 첨부만). 첨부정정은 본문이 있어도
     못 읽으면 앞 보고서(12-13: 하이록코리아 2023 사업보고서 첨부정정 — 수주 표 없이 첨부만 고침).
     near: 단위 빈칸 · 못 읽는 단위를 같은 회사 저장값 크기로 짐작할 때(없으면 짐작 안 함).
-    → (백만원, 설명, 통화별, 보고서명)"""
+    → (백만원, 설명, 통화별, 보고서명, 원저자 기준 (백만원, 설명, 통화별) 또는 None)"""
     basis = BASIS.get(code, 'backlog')
     pbasis = 'backlog' if basis == 'ytd_diff' else basis
-    last = (None, '보고서 없음', None, '')
+    last = (None, '보고서 없음', None, '', None)
     for rno, nm in vers:
         try:
             xml = _get_dart().document(rno) or ''
         except Exception as e:
-            last = (None, f'본문 실패 {_err(e)}', None, nm)
+            last = (None, f'본문 실패 {_err(e)}', None, nm, None)
             continue
         if not xml.strip():
-            last = (None, '본문 없음', None, nm)
+            last = (None, '본문 없음', None, nm, None)
             continue
         mil, how, parts = parse_backlog_ex(xml, near, _period(nm), pbasis, rno)
+        ab = _auth_from(code, *_period(nm)) if mil is not None and _period(nm) else None
+        auth = parse_backlog_ex(xml, near, _period(nm), ab, rno) if ab else None
         del xml
-        last = (mil, how, parts, nm)
+        last = (mil, how, parts, nm, auth)
         if mil is not None or not (how.startswith(_NOBODY) or '첨부정정' in nm):
             break
         time.sleep(0.2)
@@ -1072,27 +1128,29 @@ def _collect(sb, t, by, have, force, save, out):
             continue
         # 처음엔 단위를 짐작하지 않는다 — 단위 빈 표 뒤에 단위 있는 표가 있으면 그 표(HB솔루션 2021 반기: 앞 표
         # '(단위 : )' 5,494 · 뒤 '당사 수주상황 (단위 : 백만원)' 38,733 = 원저자). 못 읽은 분기만 아래에서 짐작해 다시.
-        mil, how, parts, nm = _read(code, vers, None)
+        mil, how, parts, nm, auth = _read(code, vers, None)
         out.append((t['name'], y, q, mil, how))
         if VERBOSE:
             print(t['name'], y, q, mil, how, nm, sep=' | ', flush=True)
+            if auth:
+                print(t['name'], y, q, auth[0], '원저자 기준: ' + auth[1], nm, sep=' | ', flush=True)
         if mil is None:
             if not how.startswith(_NOBODY) and how != '보고서 없음':
                 retry.append(p)
             continue
         if save:
-            _save(sb, code, y, q, mil, parts)
+            _save(sb, code, y, q, mil, parts, auth)
             have.add((code, y, q))
         time.sleep(0.2)
     # 못 읽은 분기(단위 빈칸 · 못 읽는 단위 등) — 같은 회사 저장값이 있으면 그 크기로 단위를 짐작해 다시 읽는다
     if retry and save and _near(sb, code):
         for p in retry:
-            mil, how, parts, nm = _read(code, by[p], near)
+            mil, how, parts, nm, auth = _read(code, by[p], near)
             out.append((t['name'], p[0], p[1], mil, how + ' (다시 읽음)'))
             if VERBOSE:
                 print(t['name'], p[0], p[1], mil, how, nm, '다시', sep=' | ', flush=True)
             if mil is not None:
-                _save(sb, code, p[0], p[1], mil, parts)
+                _save(sb, code, p[0], p[1], mil, parts, auth)
                 have.add((code, p[0], p[1]))
 
 
@@ -1167,7 +1225,7 @@ def probe(codes=None):
         if not by:
             out.append((t['name'], t.get('sub_industry') or '', '', None, '보고서 없음'))
             continue
-        mil, how, _, nm = _read(t['code'], by[max(by)], None)
+        mil, how, _, nm, _a = _read(t['code'], by[max(by)], None)
         out.append((t['name'], t.get('sub_industry') or '', nm, mil, how))
         time.sleep(0.2)
     return out
