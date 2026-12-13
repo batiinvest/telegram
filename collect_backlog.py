@@ -46,8 +46,14 @@ from dotenv import load_dotenv
 load_dotenv('/home/kjhofone/.env')
 
 from bs4 import BeautifulSoup
+from logger_config import mask_secrets
 
 log = logging.getLogger(__name__)
+
+
+def _err(e, n=60):
+    """오류 문구 — 키를 가린 뒤 자른다(먼저 자르면 키 앞부분이 이름 없이 남는다)."""
+    return mask_secrets(str(e))[:n]
 
 SUBS = ('전공정장비', '후공정장비')
 SEG = 'backlog_total'
@@ -605,7 +611,7 @@ def parse_backlog_ex(xml, near=None, period=None, basis='backlog', rno=None):
     try:
         mil, note = _to_mil(parts, period)
     except Exception as e:
-        return None, f'{how} · 기말 환율 없음 ({str(e)[:40]})', None
+        return None, f'{how} · 기말 환율 없음 ({_err(e, 40)})', None
     return round(mil), f'{how} · {note}' if note else how, parts
 
 
@@ -921,13 +927,27 @@ def _period(report_nm):
     return m.group(2), _QMAP[m.group(3)]
 
 
+def _db(fn):
+    """Supabase 한 번 부르기 — 연결이 끊기면(12-13 백필: 'Server disconnected', 보고서 본문을 받는 동안 쉰 연결)
+    2초 · 4초 쉬고 두 번 더. 끝내 안 되면 올린다."""
+    for attempt in (1, 2, 3):
+        try:
+            return fn().data or []
+        except Exception as e:
+            if attempt == 3:
+                raise
+            log.warning(f'[수주잔고] DB 다시 시도 {attempt}/2: {_err(e, 80)}')
+            time.sleep(2 * attempt)
+
+
 def _targets(sb, codes=None):
     cols = 'code,name,corp_code,sub_industry'
-    rows = sb.table('companies').select(cols).eq('industry', '반도체').in_('sub_industry', list(SUBS)) \
-        .eq('active', True).execute().data or []
+    rows = _db(lambda: sb.table('companies').select(cols).eq('industry', '반도체').in_('sub_industry', list(SUBS))
+               .eq('active', True).execute())
     by = {r['code']: r for r in rows}
     for i in range(0, len(AUTHOR_CODES), 100):
-        for r in sb.table('companies').select(cols).in_('code', list(AUTHOR_CODES[i:i + 100])).execute().data or []:
+        part = list(AUTHOR_CODES[i:i + 100])
+        for r in _db(lambda: sb.table('companies').select(cols).in_('code', part).execute()):
             by.setdefault(r['code'], r)
     out = [r for r in by.values() if r.get('corp_code') and r.get('code')]
     if codes:
@@ -938,8 +958,9 @@ def _targets(sb, codes=None):
 def _existing(sb, codes):
     have = set()
     for i in range(0, len(codes), 100):
-        for r in sb.table('dart_segment_revenue').select('stock_code,bsns_year,quarter,segment_type') \
-                .in_('segment_type', list(SEGS)).in_('stock_code', codes[i:i + 100]).execute().data or []:
+        part = codes[i:i + 100]
+        for r in _db(lambda: sb.table('dart_segment_revenue').select('stock_code,bsns_year,quarter,segment_type')
+                     .in_('segment_type', list(SEGS)).in_('stock_code', part).execute()):
             if r['segment_type'] == seg_of(r['stock_code']):
                 have.add((r['stock_code'], str(r['bsns_year']), r['quarter']))
     return have
@@ -947,8 +968,8 @@ def _existing(sb, codes):
 
 def _near(sb, code):
     """같은 회사 저장값(0 제외)의 중앙값(백만원) — 단위 빈칸 · 못 읽는 단위 보고서의 단위 추정용."""
-    vs = sorted(abs(r['revenue']) for r in sb.table('dart_segment_revenue').select('revenue')
-                .eq('segment_type', seg_of(code)).eq('stock_code', code).execute().data or [] if r['revenue'])
+    vs = sorted(abs(r['revenue']) for r in _db(lambda: sb.table('dart_segment_revenue').select('revenue')
+                .eq('segment_type', seg_of(code)).eq('stock_code', code).execute()) if r['revenue'])
     return vs[len(vs) // 2] if vs else None
 
 
@@ -959,8 +980,8 @@ def _row(code, y, q, seg, val, cat='합계'):
 
 def _upsert(sb, rows):
     if rows:
-        sb.table('dart_segment_revenue').upsert(
-            rows, on_conflict='stock_code,bsns_year,quarter,segment_type,category,subcategory').execute()
+        _db(lambda: sb.table('dart_segment_revenue').upsert(
+            rows, on_conflict='stock_code,bsns_year,quarter,segment_type,category,subcategory').execute())
 
 
 def _save(sb, code, y, q, mil, parts=None):
@@ -976,8 +997,8 @@ def _save(sb, code, y, q, mil, parts=None):
 
 def _ytd_to_q(sb, code, y):
     """저스템 — 누적 수주총액(order_ytd)의 분기 차이를 order_q로(1분기는 누적 그대로 — 원저자 값과 같음)."""
-    ytd = {r['quarter']: r['revenue'] for r in sb.table('dart_segment_revenue').select('quarter,revenue')
-           .eq('segment_type', 'order_ytd').eq('stock_code', code).eq('bsns_year', int(y)).execute().data or []}
+    ytd = {r['quarter']: r['revenue'] for r in _db(lambda: sb.table('dart_segment_revenue').select('quarter,revenue')
+           .eq('segment_type', 'order_ytd').eq('stock_code', code).eq('bsns_year', int(y)).execute())}
     rows = []
     for n in range(1, 5):
         q, pq = f'Q{n}', f'Q{n - 1}'
@@ -1014,7 +1035,7 @@ def _read(code, vers, near):
         try:
             xml = _get_dart().document(rno) or ''
         except Exception as e:
-            last = (None, f'본문 실패 {str(e)[:60]}', None, nm)
+            last = (None, f'본문 실패 {_err(e)}', None, nm)
             continue
         if not xml.strip():
             last = (None, '본문 없음', None, nm)
@@ -1075,11 +1096,15 @@ def run_backfill(from_year=2021, codes=None, force=False, save=True, workers=2):
         try:
             by = _versions(t['corp_code'], f'{from_year}-01-01', date.today().isoformat())
         except Exception as e:
-            out.append((t['name'], '', '', None, f'목록 실패 {str(e)[:60]}'))
+            out.append((t['name'], '', '', None, f'목록 실패 {_err(e)}'))
             return
         # 접수일로 거르면 옛 보고서 정정본(디아이 2013 사업보고서를 2021년 뒤에 정정)도 딸려 온다 — 기간으로 한 번 더
         by = {p: v for p, v in by.items() if int(p[0]) >= from_year - 1}
-        _collect(sb, t, by, have, force, save, out)
+        try:
+            _collect(sb, t, by, have, force, save, out)
+        except Exception as e:   # DB가 끝내 안 되면 이 회사만 건너뛴다 — 다음 실행(없는 분기)이 채운다
+            log.error(f"[수주잔고] {t['name']} 중단: {_err(e, 120)}")
+            out.append((t['name'], '', '', None, f'중단 {_err(e)}'))
 
     with ThreadPoolExecutor(workers) as ex:
         list(ex.map(one, ts))
@@ -1105,9 +1130,13 @@ def run_recent(days=7):
         try:   # 같은 분기 앞 보고서까지(빈 첨부정정이면 앞 것으로)
             by = _versions(cc, f'{min(int(y) for y, _ in periods)}-01-01', date.today().isoformat())
         except Exception as e:
-            out.append((ts[cc]['name'], '', '', None, f'목록 실패 {str(e)[:60]}'))
+            out.append((ts[cc]['name'], '', '', None, f'목록 실패 {_err(e)}'))
             continue
-        _collect(sb, ts[cc], {p: v for p, v in by.items() if p in periods}, have, False, True, out)
+        try:
+            _collect(sb, ts[cc], {p: v for p, v in by.items() if p in periods}, have, False, True, out)
+        except Exception as e:
+            log.error(f"[수주잔고] {ts[cc]['name']} 중단: {_err(e, 120)}")
+            out.append((ts[cc]['name'], '', '', None, f'중단 {_err(e)}'))
     return out
 
 
@@ -1119,7 +1148,7 @@ def probe(codes=None):
         try:
             by = _versions(t['corp_code'], '2026-01-01', date.today().isoformat())
         except Exception as e:
-            out.append((t['name'], t.get('sub_industry') or '', '', None, f'목록 실패 {e}'))
+            out.append((t['name'], t.get('sub_industry') or '', '', None, f'목록 실패 {_err(e)}'))
             continue
         if not by:
             out.append((t['name'], t.get('sub_industry') or '', '', None, '보고서 없음'))
