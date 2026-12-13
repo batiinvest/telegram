@@ -1077,6 +1077,8 @@ def run_backfill(from_year=2021, codes=None, force=False, save=True, workers=2):
         except Exception as e:
             out.append((t['name'], '', '', None, f'목록 실패 {str(e)[:60]}'))
             return
+        # 접수일로 거르면 옛 보고서 정정본(디아이 2013 사업보고서를 2021년 뒤에 정정)도 딸려 온다 — 기간으로 한 번 더
+        by = {p: v for p, v in by.items() if int(p[0]) >= from_year - 1}
         _collect(sb, t, by, have, force, save, out)
 
     with ThreadPoolExecutor(workers) as ex:
