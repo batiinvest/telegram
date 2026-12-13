@@ -1027,7 +1027,10 @@ _NOBODY = ('수주상황 절 없음', '본문 실패', '본문 없음')
 
 def _read(code, vers, near):
     """한 분기 — 최신 보고서부터. 본문이 빈 첨부정정 · 원문 파일 없음(DART 014 — 한화에어로스페이스 2026 1분기)이면
-    그 앞 보고서(12-12 대조: 피엔티 · 동성화인텍 · 대한광통신 첨부정정은 본문 없이 첨부만). → (백만원, 설명, 통화별, 보고서명)"""
+    그 앞 보고서(12-12 대조: 피엔티 · 동성화인텍 · 대한광통신 첨부정정은 본문 없이 첨부만). 첨부정정은 본문이 있어도
+    못 읽으면 앞 보고서(12-13: 하이록코리아 2023 사업보고서 첨부정정 — 수주 표 없이 첨부만 고침).
+    near: 단위 빈칸 · 못 읽는 단위를 같은 회사 저장값 크기로 짐작할 때(없으면 짐작 안 함).
+    → (백만원, 설명, 통화별, 보고서명)"""
     basis = BASIS.get(code, 'backlog')
     pbasis = 'backlog' if basis == 'ytd_diff' else basis
     last = (None, '보고서 없음', None, '')
@@ -1043,7 +1046,7 @@ def _read(code, vers, near):
         mil, how, parts = parse_backlog_ex(xml, near, _period(nm), pbasis, rno)
         del xml
         last = (mil, how, parts, nm)
-        if mil is not None or not how.startswith(_NOBODY):
+        if mil is not None or not (how.startswith(_NOBODY) or '첨부정정' in nm):
             break
         time.sleep(0.2)
     return last
@@ -1058,19 +1061,21 @@ def _collect(sb, t, by, have, force, save, out):
         vers = by[p]
         if not force and (code, y, q) in have and '정정' not in vers[0][1]:
             continue
-        mil, how, parts, nm = _read(code, vers, near)
+        # 처음엔 단위를 짐작하지 않는다 — 단위 빈 표 뒤에 단위 있는 표가 있으면 그 표(HB솔루션 2021 반기: 앞 표
+        # '(단위 : )' 5,494 · 뒤 '당사 수주상황 (단위 : 백만원)' 38,733 = 원저자). 못 읽은 분기만 아래에서 짐작해 다시.
+        mil, how, parts, nm = _read(code, vers, None)
         out.append((t['name'], y, q, mil, how))
         if VERBOSE:
             print(t['name'], y, q, mil, how, nm, sep=' | ', flush=True)
         if mil is None:
-            if '단위' in how:
+            if not how.startswith(_NOBODY) and how != '보고서 없음':
                 retry.append(p)
             continue
         if save:
             _save(sb, code, y, q, mil, parts)
             have.add((code, y, q))
         time.sleep(0.2)
-    # 단위를 비웠거나 못 읽는 보고서 — 이번에 같은 회사 다른 분기가 처음 저장됐으면 그 크기로 다시 읽는다
+    # 못 읽은 분기(단위 빈칸 · 못 읽는 단위 등) — 같은 회사 저장값이 있으면 그 크기로 단위를 짐작해 다시 읽는다
     if retry and save and _near(sb, code):
         for p in retry:
             mil, how, parts, nm = _read(code, by[p], near)
