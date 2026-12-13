@@ -257,8 +257,9 @@ def _layout(grid, end_col=False, basis='backlog'):
             cands = [len(ns) - 1]                         # 저스템: 이월 + 신규 = 맨 뒤 '수주총액'
         if not cands:
             # 증감표 맨 뒤 '이월계약잔액'은 다음 기로 넘기는 기말 잔액 — SNT에너지 '기초계약잔액 | 신규수주 | 기타증감 |
-            # 공사수익 | 이월계약잔액'(앞쪽 '이월 수주잔액'은 기초라 LS ELECTRIC처럼 빼야 함)
-            jb = next((j for j, lab in enumerate(ns) if '기초' in lab), None)
+            # 공사수익 | 이월계약잔액'(앞쪽 '이월 수주잔액'은 기초라 LS ELECTRIC처럼 빼야 함). 2026 3분기부터는
+            # '수주총액 | 기납품액 | 이월계약잔액'(= 총액 − 기납품) — 기납품 뒤 '이월'도 기말
+            jb = next((j for j, lab in enumerate(ns) if '기초' in lab or '기납품' in lab), None)
             if jb is not None:
                 cands = [j for j, lab in enumerate(ns) if j > jb and _has_bl(lab) and '이월' in lab]
     # 수량 열은 빼되 '수량금액'(한 칸에 둘 다 — 대양전기공업 2025 1분기, 값은 금액)은 남긴다
