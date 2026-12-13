@@ -1572,9 +1572,10 @@ def job_earnings_stage():
 
 @_job()
 def job_collect_backlog():
-    """매일 20:20 — 반도체 장비(전공정·후공정) 수주잔고. 최근 7일 정기보고서 중 아직 없는 분기·정정 보고서만
-    본문 '매출 및 수주상황' 표에서 기말 잔고 합계를 읽어 dart_segment_revenue('backlog_total')에 저장
-    (collect_backlog.py). 종목리포트 '동종비교' 탭·기업 비교 '수주잔고' 지표가 읽는다.
+    """매일 20:20 — 반도체 장비(전공정·후공정) + 원저자 '주요 수주잔고' 130곳(12-13 확대) 수주잔고.
+    최근 7일 정기보고서 중 아직 없는 분기·정정 보고서만 본문 '매출 및 수주상황' 표에서 기말 잔고 합계를 읽어
+    dart_segment_revenue('backlog_total' · 외화 원래 금액 'backlog_native' · 수주총액 기준 회사 'order_q' 등)에 저장
+    (collect_backlog.py). 종목리포트 '동종비교' 탭·기업 비교 '수주잔고' 지표·RESEARCH '주요 수주잔고'가 읽는다.
     보고서 본문이 한 건 ~15초(4MB 안팎)라 마감일(대상 수십 곳)엔 10분 남짓 — 스레드로 돈다."""
     try:
         import collect_backlog
