@@ -78,6 +78,37 @@ def _num(v):
         return None
 
 
+API_NAME = {'nat': '품목별', 'cnty': '품목별 국가별', 'sgg': '시군구별 품목별'}   # 관세청 '… 수출입실적' API
+# data.go.kr 게이트웨이 오류(cmmMsgHeader returnReasonCode) — 다시 불러도 같으니 그 API는 그 회차에서 접는다
+GW_HINT = {
+    '12': '서비스가 없거나 폐기됨 — 주소 확인',
+    '20': '접근 거부 — 활용신청 승인 여부 확인',
+    '22': '하루 호출 한도 초과 — 내일 다시',
+    '30': '이 키로 활용신청이 안 된 API — data.go.kr에서 활용신청(승인 뒤 1~2시간 지나야 먹음)',
+    '31': '활용 기간 만료 — data.go.kr에서 연장 신청',
+    '32': '등록되지 않은 IP',
+}
+
+
+class ApiFatal(RuntimeError):
+    """포털이 키·활용신청·한도로 거절 — 계열마다 3번씩 다시 묻지 않는다.
+    2026-12-14·15: 키는 있는데 관세청 활용신청이 없어(코드 30) 577계열 × 3회를 70분 동안 묻고 ERROR 580여 줄을 남겼다."""
+
+
+def _gateway_reason(content: bytes):
+    """data.go.kr 게이트웨이 오류 응답(OpenAPI_ServiceResponse/cmmMsgHeader)이면 (코드, 영문 메시지), 아니면 None."""
+    if b'cmmMsgHeader' not in (content or b'')[:4000]:
+        return None
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        return None
+    code = (root.findtext('.//returnReasonCode') or '').strip()
+    if not code or code in ('00', '0', '000'):
+        return None
+    return code, (root.findtext('.//errMsg') or root.findtext('.//returnAuthMsg') or '').strip()
+
+
 class Customs:
     """data.go.kr 관세청 API 호출 (XML)."""
 
@@ -87,14 +118,24 @@ class Customs:
             raise RuntimeError('.env에 DATA_GO_KR_KEY(공공데이터포털 일반 인증키)가 없습니다')
         self.s = requests.Session()
         self.calls = 0
+        self.dead = {}    # lvl → 포털 거절 사유 (그 API는 이번 회차에서 더 부르지 않음)
 
     def items(self, lvl: str, **params) -> list:
+        if lvl in self.dead:
+            raise ApiFatal(self.dead[lvl])
         q = {'serviceKey': self.key, 'numOfRows': 10000, 'pageNo': 1, **params}
         for attempt in range(3):
             try:
                 r = self.s.get(BASE + PATH[lvl], params=q, timeout=40)
                 self.calls += 1
                 time.sleep(PAUSE)
+                gw = _gateway_reason(r.content)
+                if gw:
+                    code, msg = gw
+                    self.dead[lvl] = (f'포털 오류 {code} {msg}: '
+                                      + GW_HINT.get(code, 'data.go.kr 마이페이지에서 활용신청 상태 확인'))
+                    log.error(f'[수출] 관세청 {API_NAME[lvl]} 수출입실적 {self.dead[lvl]}')
+                    raise ApiFatal(self.dead[lvl])
                 r.raise_for_status()
                 root = ET.fromstring(r.content)
                 break
@@ -258,10 +299,13 @@ def run(start: str = None, only: set = None) -> dict:
             # total(총수출·국가 총액)은 아직 받지 않는다 — 품목 API로는 합계를 바로 못 받음
 
     now = datetime.now(timezone.utc).isoformat()
-    n_rows, fails = 0, []
+    n_rows, fails, n_skip = 0, [], 0
     for hs, cn in sorted(nat):
         try:
             data = fetch_nat(api, hs, cn, start, end)
+        except ApiFatal:   # 포털이 그 API를 거절 — 사유는 api.dead에 한 번만 남김
+            n_skip += 1
+            continue
         except Exception as e:
             fails.append(f'{hs}@{cn}: {e}')
             log.error(f'[수출] {hs}@{cn} 실패: {e}')
@@ -284,6 +328,9 @@ def run(start: str = None, only: set = None) -> dict:
     for (h6, sido), regs in sorted(sgg.items()):
         try:
             rows = fetch_sgg(api, h6, sido, start, end)
+        except ApiFatal:
+            n_skip += 1
+            continue
         except Exception as e:
             fails.append(f'{h6}/{sido}: {e}')
             log.error(f'[수출] 시군구 {h6}/{sido} 실패: {e}')
@@ -314,9 +361,18 @@ def run(start: str = None, only: set = None) -> dict:
     except Exception as e:
         log.warning(f'[수출] 영업일수 갱신 실패: {e}')
     log.info(f'[수출] {start}~{end} 완료 — 전국·국가 {len(nat)}계열 · 시군구 {len(sgg)}쌍 · {n_rows}행 · API {api.calls}회'
-             + (f' · 실패 {len(fails)}' if fails else ''))
+             + (f' · 실패 {len(fails)}' if fails else '') + (f' · 포털 거절로 건너뜀 {n_skip}' if n_skip else ''))
+    msg = []
+    if api.dead:
+        by_why = {}
+        for lvl, why in api.dead.items():
+            by_why.setdefault(why, []).append(API_NAME[lvl])
+        msg.append(f'포털 거절로 {n_skip}개 계열 건너뜀 — '
+                   + ' / '.join(f'관세청 {" · ".join(names)} 수출입실적 {why}' for why, names in by_why.items()))
     if fails:
-        raise RuntimeError(f'{len(fails)}개 계열 실패: ' + ' | '.join(fails[:5]))
+        msg.append(f'{len(fails)}개 계열 실패: ' + ' | '.join(fails[:5]))
+    if msg:
+        raise RuntimeError(' · '.join(msg))
     return {'series': len(nat) + len(sgg), 'rows': n_rows, 'calls': api.calls}
 
 
