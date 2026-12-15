@@ -26,7 +26,8 @@ collect_backlog.py — 정기보고서 '매출 및 수주상황'의 수주잔고
   - 표가 여럿: 같은 회사의 구분 표(국내 · 해외 / 관급 · 민간 · 해외)는 더하고 자회사 · 큰 계약 세부 표는 뺀다.
     별도 표 뒤에 연결 표가 있으면 연결, 본문이 '상세표 수주상황'으로 넘기면 상세표 첫 표.
   - 단위: 표 앞 · 안 '(단위 : …)', 칸 이름 괄호, 칸 속 단위. 외화는 통화별로 모아 기말 환율. 단위를 비웠거나 못 읽으면
-    같은 회사 저장값 크기로 추정. 원문 단위 오기는 보고서별 보정(_UNIT_FIX). 행마다 끝 칸에 단위를 따로 적은 표
+    같은 회사 저장값 크기로 추정 — 단, 외화 표시(USD · $ · 달러 …)가 있는데 못 읽는 단위는 추정하지 않고 빈칸(12-15:
+    '$K' · '1,000USD'를 못 읽어 달러 숫자가 백만원으로 들어갔던 일). 원문 단위 오기는 보고서별 보정(_UNIT_FIX). 행마다 끝 칸에 단위를 따로 적은 표
     (효성중공업 2021~24 법인별 '단위 : 천RMB' 등)는 행 단위대로 통화별로 모아 기말 환율(_row_units).
   - 표 없이 문장만 있으면 '수주잔고는 … N억원'. 회사별 기준은 BASIS.
   - 분기마다 최신 보고서 — 본문이 빈 첨부정정 · 원문 파일 없음(DART 014)이면 그 앞 보고서.
@@ -103,10 +104,13 @@ def _num(s):
     return -v if neg else v
 
 
+_FX_HINT = re.compile(r'USD|US\$|달러|\$|천불|EUR|유로|JPY|엔화|CNY|위안', re.I)   # 외화 표시
+
+
 def _unit_factor(u):
     """단위 문구 → 백만원 배수. 외화·모름은 None."""
     u = (u or '').replace(' ', '')
-    if re.search(r'USD|US\$|달러|\$|천불|EUR|유로|JPY|엔화|CNY|위안', u, re.I):
+    if _FX_HINT.search(u):
         return None
     if '백만원' in u:
         return 1.0
@@ -421,7 +425,8 @@ def _read_table(grid, end_col=False, basis='backlog'):
 
 # 단위 문구 조각 → (통화, 배수). 'K$, 백만원'(네오셈) = 달러는 천 달러, 원화는 백만원
 _UNIT_TOKENS = [
-    (r'^(K\$|천USD|USD천|천달러|천불|US\$1,?000|USD1,?000|\$1,?000)$', 'USD', 1e3),
+    # 인텔리안테크 2026 3분기 '$K' · 제주반도체 2026 3분기 '1,000USD'(그 앞 분기는 'US$1,000')
+    (r'^(K\$|\$K|천USD|USD천|천달러|천불|US\$1,?000|USD1,?000|\$1,?000|1,?000USD|1,?000US\$|1,?000\$)$', 'USD', 1e3),
     (r'^(백만USD|USD백만|백만달러|M\$|백만불|Mil\$|USDMil|\$Mil|USDm|mUSD)$', 'USD', 1e6),     # 씨에스윈드 'USDm'
     (r'^(USD|US\$|\$|달러|미화|불)$',    'USD', 1.0),
     # 그 밖의 외화 — 에스티팜 '천 USD, 천 CHF, 백만 KRW'
@@ -907,7 +912,10 @@ def parse_section(sec, near=None, basis='backlog', rno=None):
         if f is None and units and not units[-1].strip() and v == 0:
             f, unit_note = 1.0, '단위 빈칸이지만 잔고 0'   # 유니테스트 2024 3·4분기 — 총액 = 기납품
         unk = units and _unit_factor(units[-1]) is None and not _unit_tokens(units[-1])   # KG케미칼 '톤, 백단위'
-        if f is None and (not units or not units[-1].strip() or unk) and near and near() is not None:
+        # 외화 표시가 있는데 못 읽는 단위는 원화 크기로 짐작하지 않는다 — 짐작하면 달러 숫자가 백만원으로 들어간다
+        # (12-15: 인텔리안테크 2026 3분기 '$K' 76,568 · 제주반도체 2026 3분기 '1,000USD' 218,847 — 지금은 위 표로 읽음)
+        fxu = bool(units) and bool(_FX_HINT.search(units[-1]))
+        if f is None and not fxu and (not units or not units[-1].strip() or unk) and near and near() is not None:
             # 단위 칸이 비었거나 단위 문구가 아예 없는 표(한화에어로스페이스 2020 사업보고서) — 저장된 잔고 크기로
             f = _guess_factor(v, near())
             unit_note = '단위 빈칸 → 저장된 잔고 크기로 추정'
