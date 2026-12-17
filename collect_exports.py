@@ -88,11 +88,22 @@ GW_HINT = {
     '31': '활용 기간 만료 — data.go.kr에서 연장 신청',
     '32': '등록되지 않은 IP',
 }
+# 다시 불러도 같은 거절만 그 API를 접는다. 01 APPLICATION_ERROR · 04 HTTP_ERROR · 05 타임아웃 · 99 등은 일시 오류 —
+# 2026-12-17 시군구 백필 중 01이 한 번 나와 314쌍을 접어 버렸다 → 이것들은 보통 오류처럼 3번 다시 묻는다.
+GW_FATAL = set(GW_HINT)
 
 
 class ApiFatal(RuntimeError):
     """포털이 키·활용신청·한도로 거절 — 계열마다 3번씩 다시 묻지 않는다.
     2026-12-14·15: 키는 있는데 관세청 활용신청이 없어(코드 30) 577계열 × 3회를 70분 동안 묻고 ERROR 580여 줄을 남겼다."""
+
+
+class ApiError(RuntimeError):
+    """관세청 API가 정상 응답 틀로 돌려준 오류(resultCode ≠ 00) — 예: 99 '존재하지 않는 시도코드입니다.'"""
+
+    def __init__(self, lvl: str, code: str, msg: str):
+        self.lvl, self.code, self.msg = lvl, code, msg or ''
+        super().__init__(f'관세청 API {lvl} 오류 {code}: {msg}')
 
 
 def _gateway_reason(content: bytes):
@@ -130,6 +141,8 @@ class Customs:
                 self.calls += 1
                 time.sleep(PAUSE)
                 gw = _gateway_reason(r.content)
+                if gw and gw[0].lstrip('0') not in {c.lstrip('0') for c in GW_FATAL}:
+                    raise requests.HTTPError(f'포털 일시 오류 {gw[0]} {gw[1]}')   # 아래 except가 다시 묻는다
                 if gw:
                     code, msg = gw
                     self.dead[lvl] = (f'포털 오류 {code} {msg}: '
@@ -147,7 +160,7 @@ class Customs:
         code = root.findtext('.//resultCode') or root.findtext('.//returnReasonCode')
         if code and code not in ('00', '0', '000'):
             msg = root.findtext('.//resultMsg') or root.findtext('.//returnAuthMsg') or root.findtext('.//errMsg')
-            raise RuntimeError(f'관세청 API {lvl} 오류 {code}: {msg}')
+            raise ApiError(lvl, code, msg)
         rows = [{c.tag: (c.text or '').strip() for c in it} for it in root.iter('item')]
         total = _num(root.findtext('.//totalCount'))
         if total and total > len(rows):
@@ -193,6 +206,15 @@ def fetch_nat(api: Customs, hs: str, cn: str, start: str, end: str) -> dict:
     return out
 
 
+SGG_UNIT = 1000   # 시군구 API 금액은 천 달러(끝자리 버림) — 2026-12-17 원본 「8월 확정」 대조: 16,145,046달러 → 16,144
+
+
+def _kusd(v):
+    """시군구 API 금액(천 달러) → 달러. 품목·국가 API(expDlr)는 원래 달러라 그대로."""
+    n = _num(v)
+    return None if n is None else n * SGG_UNIT
+
+
 def _sgg_match(sgg: str, city: str) -> bool:
     """API 시군구명 ↔ 목록의 시군구 ('성남시'는 '성남시 분당구'도 포함)."""
     sgg = (sgg or '').strip()
@@ -200,21 +222,32 @@ def _sgg_match(sgg: str, city: str) -> bool:
     toks = sgg.split()
     if len(toks) > 1:
         cands.append(' '.join(toks[1:]))   # 앞에 시도 이름이 붙은 경우
+    if sgg == '세종특별자치시':             # 세종은 시군구 없이 시도 이름 하나로 온다 (목록은 '세종 세종시')
+        cands.append('세종시')
     return any(c == city or c.startswith(city) for c in cands)
 
 
 def fetch_sgg(api: Customs, hs6: str, sido: str, start: str, end: str) -> list:
-    """6자리 × 시도 → [(ym, 시군구명, 수출액, 수입액)] — 시도 코드 후보를 모두 묻고 합친다."""
-    seen, out = set(), []
+    """6자리 × 시도 → [(ym, 시군구명, 수출액, 수입액)] — 시도 코드 후보를 모두 묻고 합친다.
+    API가 모르는 코드(99 '존재하지 않는 시도코드')는 건너뛴다 — 후보가 모두 그러면 실패."""
+    seen, out, unknown = set(), [], []
     for code in EI.SIDO[sido]:
-        for s, e in _windows(start, end):
-            rows = api.items('sgg', strtYymm=s.replace('-', ''), endYymm=e.replace('-', ''), HsSgn=hs6, sidoCd=code)
-            for r in rows:
-                ym, nm = _ym_of(r.get('priodTitle')), (r.get('sggNm') or '').strip()
-                if not ym or not nm or nm in ('총계', '합계', '소계', '계') or (ym, nm) in seen:
-                    continue
-                seen.add((ym, nm))
-                out.append((ym, nm, _num(r.get('expUsdAmt')), _num(r.get('impUsdAmt'))))
+        try:
+            for s, e in _windows(start, end):
+                rows = api.items('sgg', strtYymm=s.replace('-', ''), endYymm=e.replace('-', ''), HsSgn=hs6, sidoCd=code)
+                for r in rows:
+                    ym, nm = _ym_of(r.get('priodTitle')), (r.get('sggNm') or '').strip()
+                    if not ym or not nm or nm in ('총계', '합계', '소계', '계') or (ym, nm) in seen:
+                        continue
+                    seen.add((ym, nm))
+                    out.append((ym, nm, _kusd(r.get('expUsdAmt')), _kusd(r.get('impUsdAmt'))))
+        except ApiError as e:
+            if '시도코드' not in e.msg:
+                raise
+            unknown.append(code)
+            log.warning(f'[수출] {sido} 시도코드 {code}는 API가 모름 — 건너뜀 (export_items.SIDO에서 빼기)')
+    if unknown and len(unknown) == len(EI.SIDO[sido]):
+        raise RuntimeError(f'{sido} 시도코드 {unknown}를 API가 모두 모름')
     return out
 
 

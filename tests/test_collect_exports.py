@@ -91,6 +91,103 @@ def test_network_error_still_retries(api):
     assert not api.dead
 
 
+APP_ERR = b'''<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>APPLICATION_ERROR</errMsg>
+<returnAuthMsg>APPLICATION_ERROR</returnAuthMsg><returnReasonCode>01</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>'''
+
+
+class _Seq(_Session):
+    """같은 주소에 차례로 다른 응답"""
+    def __init__(self, seq):
+        super().__init__({})
+        self.seq = list(seq)
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(url)
+        return self.seq.pop(0)
+
+
+def test_transient_gateway_error_retries_not_fatal(api):
+    # 2026-12-17: 시군구 백필 중 01 APPLICATION_ERROR 한 번에 314쌍을 접었다 — 일시 오류는 다시 묻는다
+    api.s = _Seq([_Resp(200, APP_ERR), _Resp(200, OK)])
+    rows = api.items('nat', hsSgn='8542')
+    assert rows and len(api.s.calls) == 2 and not api.dead
+
+
+def test_transient_gateway_error_three_times_fails_series_only(api):
+    api.s = _Seq([_Resp(200, APP_ERR)] * 3 + [_Resp(200, OK)])
+    with pytest.raises(requests.HTTPError, match='일시 오류 01'):
+        api.items('nat', hsSgn='8542')
+    assert not api.dead
+    assert api.items('nat', hsSgn='8541')       # 다음 계열은 계속 받는다
+
+
+def test_api_error_keeps_code_and_message(api):
+    bad = b'<response><header><resultCode>99</resultCode><resultMsg>\xec\xa1\xb4\xec\x9e\xac\xed\x95\x98\xec\xa7\x80 \xec\x95\x8a\xeb\x8a\x94 \xec\x8b\x9c\xeb\x8f\x84\xec\xbd\x94\xeb\x93\x9c\xec\x9e\x85\xeb\x8b\x88\xeb\x8b\xa4.</resultMsg></header></response>'
+    api.s = _Session({ce.PATH['sgg']: _Resp(200, bad)})
+    with pytest.raises(ce.ApiError) as e:
+        api.items('sgg', HsSgn='190230', sidoCd='42')
+    assert e.value.code == '99' and '시도코드' in e.value.msg
+    assert len(api.s.calls) == 1 and not api.dead   # 포털 거절이 아니라 그 요청만의 오류
+
+
+# ── 시군구 (2026-12-17 백필에서 발견) ─────────────────────────────────────
+
+@pytest.mark.parametrize('sgg, city, want', [
+    ('세종특별자치시', '세종시', True),          # 세종은 시도 이름 하나로 온다
+    ('경기도 성남시 분당구', '성남시', True),
+    ('강원특별자치도 원주시', '원주시', True),
+    ('전남광주통합특별시 광산구', '광산구', True),
+    ('경기도 고양시', '성남시', False),
+])
+def test_sgg_match(sgg, city, want):
+    assert ce._sgg_match(sgg, city) is want
+
+
+class _FakeApi:
+    def __init__(self, by_code):
+        self.by_code, self.asked = by_code, []
+
+    def items(self, lvl, **p):
+        self.asked.append(p['sidoCd'])
+        v = self.by_code[p['sidoCd']]
+        if isinstance(v, Exception):
+            raise v
+        return v
+
+
+def test_fetch_sgg_skips_unknown_sido_code(monkeypatch):
+    monkeypatch.setitem(ce.EI.SIDO, '강원', ['51', '42'])
+    api = _FakeApi({'51': [{'priodTitle': '2026.08', 'sggNm': '강원특별자치도 원주시', 'expUsdAmt': '10', 'impUsdAmt': '1'}],
+                    '42': ce.ApiError('sgg', '99', '존재하지 않는 시도코드입니다.')})
+    rows = ce.fetch_sgg(api, '190230', '강원', '2026-08', '2026-08')
+    assert rows == [('2026-08', '강원특별자치도 원주시', 10000.0, 1000.0)]   # 천 달러 → 달러
+
+
+def test_sgg_amount_is_thousand_dollars():
+    # 원본 「8월 확정」 두산(합) 2024-02 16,145,046달러 ↔ 시군구 API expUsdAmt 16144
+    assert ce._kusd('16144') == 16144000
+    assert abs(ce._kusd('16144') - 16145046) / 16145046 < 0.001     # 천 단위 버림 차이만 (달러로 읽으면 1/1000)
+    assert ce._kusd('') is None and ce._kusd(None) is None and ce._kusd('0') == 0
+
+
+def test_fetch_sgg_all_unknown_fails(monkeypatch):
+    monkeypatch.setitem(ce.EI.SIDO, '강원', ['42'])
+    api = _FakeApi({'42': ce.ApiError('sgg', '99', '존재하지 않는 시도코드입니다.')})
+    with pytest.raises(RuntimeError, match='모두'):
+        ce.fetch_sgg(api, '190230', '강원', '2026-08', '2026-08')
+
+
+def test_fetch_sgg_other_api_error_raises(monkeypatch):
+    monkeypatch.setitem(ce.EI.SIDO, '강원', ['51'])
+    api = _FakeApi({'51': ce.ApiError('sgg', '01', 'APPLICATION ERROR')})
+    with pytest.raises(ce.ApiError):
+        ce.fetch_sgg(api, '190230', '강원', '2026-08', '2026-08')
+
+
+def test_sido_codes_are_ones_api_knows():
+    assert ce.EI.SIDO['강원'] == ['51'] and ce.EI.SIDO['전북'] == ['52']
+
+
 def test_plain_http_error_still_retries(api):
     api.s = _Session({ce.PATH['nat']: _Resp(503, b'<html>busy</html>')})
     with pytest.raises(requests.HTTPError):
