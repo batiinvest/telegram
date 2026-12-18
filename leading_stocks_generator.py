@@ -32,7 +32,6 @@ Supabase 테이블: leading_stocks
 import sys
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from db_utils import fetch_all_pages
 
@@ -50,7 +49,7 @@ except Exception as e:
     raise RuntimeError(f'leading_stocks_generator: Supabase 연결 실패 — {e}') from e
 
 # ── 상수 ─────────────────────────────────────────────────────────────────────
-LOOKBACK_DAYS   = 70     # 최근 70일 소급 (60거래일 확보용)
+HISTORY_TRADING_DAYS = 61  # 오늘 + 60거래일 전(chg60)까지 — calc_scores가 쓰는 가장 먼 날
 TOP_N           = 50     # 저장할 상위 종목 수
 MIN_MARKET_CAP  = 50_000_000_000    # 시가총액 500억 이상
 MIN_TRADE_VALUE = 10_000_000_000    # 거래대금 100억 이상
@@ -76,21 +75,67 @@ def get_latest_date(target: str | None) -> str:
     return res.data[0]['base_date']
 
 
-def fetch_history(base_date: str) -> list[dict]:
-    """base_date 기준 최근 LOOKBACK_DAYS × 2 캘린더일 데이터 조회"""
-    dt       = datetime.strptime(base_date, '%Y-%m-%d')
-    from_dt  = dt - timedelta(days=LOOKBACK_DAYS * 2)
-    from_str = from_dt.strftime('%Y-%m-%d')
+def _execute_retry(build, what: str):
+    """쿼리 하나를 3번까지 시도(2초 · 4초 쉬고 다시) — db_utils.iter_pages와 같은 규칙.
 
-    log.info(f'market_data 조회: {from_str} ~ {base_date}')
-    rows = fetch_all_pages(
-        sb.from_('market_data')
-          .select('base_date,stock_code,corp_name,market,price,volume,'
-                  'market_cap,foreign_net_buy,institution_net_buy,hgpr_cls_code,w52_high')
-          .gte('base_date', from_str)
-          .lte('base_date', base_date)
-          .order('base_date', desc=False)
-    )
+    Supabase HTTP/2 연결이 하루 7~11번 'Server disconnected'로 끊긴다(12월 실측).
+    build는 매번 새 쿼리를 만드는 함수(같은 빌더를 다시 쓰지 않으려고).
+    """
+    for attempt in (1, 2, 3):
+        try:
+            return build().execute()
+        except Exception as e:
+            if attempt == 3:
+                raise RuntimeError(f'{what} 조회 실패(3회 시도): {e}') from e
+            log.warning(f'{what} 조회 재시도 {attempt}/2: {e}')
+            time.sleep(2 * attempt)
+
+
+def recent_trading_days(base_date: str, n: int = HISTORY_TRADING_DAYS) -> list[str]:
+    """base_date 포함 최근 n거래일 (오래된 → 최신).
+
+    market_data에는 한국 거래일만 있다. PostgREST에 distinct가 없어 최신 날짜부터
+    limit 1 쿼리로 한 날씩 내려간다(collect_sector_summary.get_trading_days와 같은 방식).
+    """
+    days: list[str] = []
+    cur = base_date
+    for i in range(n):
+        def build(cur=cur, first=(i == 0)):
+            q = sb.from_('market_data').select('base_date') \
+                  .order('base_date', desc=True).limit(1)
+            return q.lte('base_date', cur) if first else q.lt('base_date', cur)
+        rows = _execute_retry(build, f'거래일({cur} 이전)').data or []
+        if not rows:
+            break
+        cur = rows[0]['base_date']
+        days.append(cur)
+    return days[::-1]
+
+
+def fetch_history(base_date: str) -> list[dict]:
+    """base_date 포함 최근 HISTORY_TRADING_DAYS거래일 시세를 날짜별로 조회.
+
+    예전에는 140캘린더일을 쿼리 하나로 받으며 1,000행씩 OFFSET 페이지를 넘겼다.
+    market_data(120일 보관) 전체 약 21만 행이라, 뒤쪽 페이지(145~201번째)가
+    statement timeout(57014)에 걸려 2026-12-10·16·17·18 17:30에 실패했다
+    (12-10은 19:25 재처리도 실패해 그날 주도주 0행).
+    날짜마다 따로 받으면 쿼리 하나가 하루치(약 2,600행, 3페이지)라 깊은 페이지가 없다.
+    stock_code로 정렬해 페이지 경계에서 행이 빠지거나 겹치지도 않는다.
+    """
+    days = recent_trading_days(base_date)
+    if not days:
+        log.info(f'market_data 조회: {base_date} 이전 거래일 없음')
+        return []
+    log.info(f'market_data 조회: {days[0]} ~ {days[-1]} ({len(days)}거래일, 날짜별)')
+    rows: list[dict] = []
+    for d in days:
+        rows.extend(fetch_all_pages(
+            sb.from_('market_data')
+              .select('base_date,stock_code,corp_name,market,price,volume,'
+                      'market_cap,foreign_net_buy,institution_net_buy,hgpr_cls_code,w52_high')
+              .eq('base_date', d)
+              .order('stock_code', desc=False)
+        ))
     log.info(f'조회 완료: {len(rows):,}행')
     return rows
 
