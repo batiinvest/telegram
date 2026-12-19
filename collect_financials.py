@@ -499,12 +499,123 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
     return picked
 
 
+# ── 현금 버티기(런웨이)용 재무상태표 칸 (2026-12-19) ──
+# 적자 바이오처럼 쓰는 돈이 버는 돈보다 많은 회사가 '가진 현금으로 몇 년 버티나'를 보려고 받는다.
+#   cash_equivalents : 현금및현금성자산
+#   liquid_funds     : 유동 구역의 현금 + 단기금융상품 + 유동 금융자산(공정가치·상각후원가·기타 유동 금융자산)
+#   lt_fin_assets    : 비유동 구역의 금융자산(장기금융상품·공정가치 측정 금융자산 등) — 바로 쓸 돈은 아니라 참고용
+# 채권·대여금·파생상품·보증금·관계기업 투자는 뺀다. 같은 이름(예: '당기손익-공정가치 측정 금융자산')이
+# 유동·비유동 양쪽에 있어서, DART 표시 순서(ord)로 '유동 자산' ~ '비유동 자산' ~ 그 뒤 구역을 나눠 더한다.
+# 12-19 DART 대조(2026 3분기): 앱클론 317 · 리가켐바이오 8,242 · 에이비엘바이오 1,247 · 지아이이노베이션 251(+352) 억.
+CASH_COLS = ("cash_equivalents", "liquid_funds", "lt_fin_assets")
+_CASH_COLS_OK = None
+_CASH_IDS = ("ifrs-full_CashAndCashEquivalents", "ifrs_CashAndCashEquivalents")
+_CUR_ASSET_IDS = ("ifrs-full_CurrentAssets", "ifrs_CurrentAssets")
+_NONCUR_ASSET_IDS = ("ifrs-full_NoncurrentAssets", "ifrs_NoncurrentAssets")
+_SECTION_END_IDS = tuple(p + s for p in ("ifrs-full_", "ifrs_") for s in (
+    "Assets", "Liabilities", "CurrentLiabilities", "NoncurrentLiabilities", "Equity",
+    "EquityAndLiabilities", "EquityAttributableToOwnersOfParent"))
+_FIN_EXCL_WORDS = ("파생", "채권", "대여금", "미수", "보증금", "리스", "법인세", "관계기업", "종속기업",
+                   "공동기업", "선급", "재고")
+_FIN_EXCL_IDS = ("Derivative", "Receivable", "Loan", "Associate", "Subsidiar", "JointVenture", "Tax",
+                 "Inventor", "Prepayment")
+
+
+def _cash_cols_ok() -> bool:
+    """financials에 현금 칸이 있는지. SQL로 칸을 만들기 전에 이 칸을 upsert하면 묶음 전체가 실패하므로
+    없으면 아예 넣지 않는다. 있으면 계속 기억하고, '없음'은 1시간 뒤 다시 본다(봇이 켜진 채로 칸을
+    만들어도 재시작 없이 채우기 시작). 접속 오류면 다음 호출에서 다시 본다."""
+    global _CASH_COLS_OK
+    if _CASH_COLS_OK is True:
+        return True
+    if isinstance(_CASH_COLS_OK, float) and time.time() < _CASH_COLS_OK:
+        return False
+    try:
+        _get_sb().table("financials").select(",".join(CASH_COLS)).limit(1).execute()
+        _CASH_COLS_OK = True
+        return True
+    except Exception as e:
+        if "42703" in str(e) or "does not exist" in str(e):
+            _CASH_COLS_OK = time.time() + 3600
+            log.info("[현금] financials에 현금 칸이 아직 없음 — 현금 버티기 칸은 건너뜀(1시간 뒤 다시 확인)")
+        else:
+            log.warning(f"[현금] 칸 확인 실패(다음에 다시): {e}")
+        return False
+
+
+def _is_fin_asset(aid: str, nm: str, current: bool) -> bool:
+    """재무상태표 한 줄이 '현금처럼 쓸 수 있는 금융자산'인지. nm은 공백 뺀 계정명."""
+    if any(w in nm for w in _FIN_EXCL_WORDS) or any(w in aid for w in _FIN_EXCL_IDS):
+        return False
+    if current and ("ShorttermDeposits" in aid
+                    or any(w in nm for w in ("단기금융상품", "단기예금", "단기투자자산", "정기예금", "단기매매증권"))):
+        return True
+    if not current and any(w in nm for w in ("장기금융상품", "장기예금", "장기투자증권", "매도가능증권")):
+        return True
+    return "FinancialAsset" in aid or "금융자산" in nm or "금융상품" in nm
+
+
+def _pick_cash(df) -> dict:
+    """DART 재무제표 → {cash_equivalents, liquid_funds, lt_fin_assets} (원 단위, 못 찾은 칸은 None).
+    두 번 더해졌을 때(하위 계정까지 같이 나온 경우)를 막으려고 유동 합이 유동자산을, 비유동 합이
+    비유동자산을 넘으면 그 칸은 비운다."""
+    out = dict.fromkeys(CASH_COLS)
+    if df is None or "sj_div" not in df.columns or "ord" not in df.columns:
+        return out
+    lines = []
+    for _, r in df[df["sj_div"] == "BS"].iterrows():
+        try:
+            o = int(r.get("ord"))
+        except (TypeError, ValueError):
+            continue
+        lines.append((o, str(r.get("account_id") or ""), _norm_acct(str(r.get("account_nm") or "")),
+                      parse_amount(str(r.get("thstrm_amount", "")))))
+    lines.sort(key=lambda t: t[0])
+    sec, seen = None, set()
+    ca = nca = cash = None
+    cur_sum, cur_n, lt_sum, lt_seen = 0, 0, 0, False
+    for _, aid, nm, amt in lines:
+        if aid in _CUR_ASSET_IDS or nm in ("유동자산", "유동자산합계"):
+            sec, ca = "cur", amt
+            continue
+        if aid in _NONCUR_ASSET_IDS or nm in ("비유동자산", "비유동자산합계"):
+            sec, nca, lt_seen = "non", amt, True
+            continue
+        # 자산 구역이 끝나는 줄(부채·자본·자산총계). 'Equity'를 그냥 찾으면 지분법투자
+        # (InvestmentsAccountedForUsingEquityMethod)에서 끊기므로 계정 ID는 정확히 맞춘다.
+        if sec and (aid in _SECTION_END_IDS or nm.startswith(("부채", "유동부채", "비유동부채", "자본", "자산총계", "자산합계"))):
+            sec = None
+            continue
+        if sec is None or amt is None or (sec, aid, nm) in seen:
+            continue
+        if sec == "cur" and (aid in _CASH_IDS or nm in ("현금및현금성자산", "현금및현금등가물")):
+            seen.add((sec, aid, nm))
+            if cash is None:
+                cash = amt
+            cur_sum += amt
+            cur_n += 1
+        elif _is_fin_asset(aid, nm, sec == "cur"):
+            seen.add((sec, aid, nm))
+            if sec == "cur":
+                cur_sum += amt
+                cur_n += 1
+            else:
+                lt_sum += amt
+    out["cash_equivalents"] = cash
+    if cur_n and not (ca and cur_sum > ca * 1.01):
+        out["liquid_funds"] = cur_sum
+    if lt_seen and not (nca and lt_sum > nca * 1.01):
+        out["lt_fin_assets"] = lt_sum
+    return out
+
+
 # ── 외화 공시 → 원화 (규칙·출처는 fx_history 머리말) ──
 # 2026-10-12: 두산밥캣(2023~ USD)·엑세스바이오·중국계 9곳(CNY)·JTC(JPY) 등 23곳이 외화로 공시하는데
 # 'KRW'로 그대로 저장해 금액이 1/1,400(USD)·1/190(CNY)·1/9(JPY)로 보였다(두산밥캣 분기 매출 ~15억).
 # 재무상태표 = 기말 환율, 손익·현금흐름 = 그 금액이 덮는 기간의 평균 환율.
 _FX_BS_COLS = {"total_assets", "total_liabilities", "total_equity", "current_assets", "current_liabilities",
-               "non_current_assets", "non_current_liabilities", "capital_stock", "retained_earnings"}
+               "non_current_assets", "non_current_liabilities", "capital_stock", "retained_earnings",
+               *CASH_COLS}
 _FX_FLOW_COLS = set(FLOW_COLS) | {"finance_cost", "finance_income"}
 
 
@@ -1122,6 +1233,8 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
         for col, (amt, _) in picked.items():
             row[col] = amt
         _abs_expenses(row)
+        if _cash_cols_ok():   # 현금 버티기 칸 — 재무상태표 기말값이라 4분기 변환·누적 처리 대상 아님
+            row.update(_pick_cash(df))
 
         # 외화 공시 → 원화 (금액 단위는 늘 원 — currency 칸은 KRW 그대로). 환율을 못 구하면 저장하지 않는다
         # (원화·외화가 섞인 행이 남으면 성장률·4분기 변환이 다 틀어진다 — 다음 수집·백필에서 다시 시도).
