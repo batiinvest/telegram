@@ -133,7 +133,8 @@ def test_parse_bs_html_unit_thousand():
 
 
 def test_close_and_doc_pick():
-    assert fcp.close(9175, 9180) and not fcp.close(8355, 9175) and not fcp.close(None, 9175)
+    assert fcp.close(917_524_341_412, 917_524_341_412) and not fcp.close(8355, 9175) and not fcp.close(None, 9175)
+    assert not fcp.close(659_113_903_261, 661_800_000_000)   # 이리츠코크렙 2026.09 대 2026.03 — 0.4% 차이도 다른 기간
     subs = pd.DataFrame({"title": ["1. 요약재무정보", "2. 연결재무제표", "3. 연결재무제표 주석", "4. 재무제표"],
                          "url": ["a", "b", "c", "d"]})
     assert fcp._bs_doc_url(subs, True) == "b" and fcp._bs_doc_url(subs, False) == "d"

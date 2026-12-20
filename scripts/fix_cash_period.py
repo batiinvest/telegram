@@ -6,7 +6,8 @@
 보고서로 저장한 '2026 Q2' 행에 12-20 backfill_cash_runway가 11월에 나온 2026.09 보고서의 현금을 넣었다
 (NH올원리츠 보유현금 801억 > 그 행의 유동자산 336억).
 
-종목마다: DART API의 자산총계가 저장된 자산총계와 맞으면(±0.5%) 그대로 둔다. 다르면 같은 종류 정기보고서 원문
+종목마다: DART API의 자산총계가 저장된 자산총계와 맞으면(±0.01%) 그대로 둔다. 같은 보고서면 원 단위까지 같다 —
+리츠는 반기 사이 자산이 거의 안 변해 0.5%로는 못 가렸다(이리츠코크렙 2026.03 · 2026.09 차이 0.4%). 다르면 같은 종류 정기보고서 원문
 (dart.fss.or.kr 뷰어)의 재무상태표를 읽어 자산총계가 맞는 보고서를 찾고, 그 표로 _pick_cash를 다시 계산해 저장한다.
 못 찾으면 현금 칸을 비운다 — 다른 기간 값보다 빈칸이 낫다.
 
@@ -30,7 +31,7 @@ _UNIT = {"원": 1, "천원": 1_000, "백만원": 1_000_000}
 _NOTE = re.compile(r"\(\s*주\s*[\d,.\s]*\)")     # '현금및현금성자산(주5,6)'의 주석 번호
 
 
-def close(a, b, tol=0.005):
+def close(a, b, tol=0.0001):
     return bool(a) and bool(b) and abs(a - b) <= abs(b) * tol
 
 
@@ -127,6 +128,9 @@ def main():
             ta_api = CF._pick_accounts(df[df["sj_div"] == "BS"],
                                        lambda x: CF.parse_amount(str(x.get("thstrm_amount", ""))),
                                        {"total_assets"}).get("total_assets", (None,))[0]
+        if df is not None and not df.empty and CF._df_currency(df) != "KRW":
+            print(f"  [외화 공시 — 건너뜀] {name} {y}{qtr}", flush=True)     # 저장값은 원화 환산이라 자산총계로 못 맞춤
+            continue
         if close(ta_api, ta_db):
             n_ok += 1
             continue
