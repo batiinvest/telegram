@@ -7,6 +7,7 @@ collect_*.py / backfill_*.py 에서 반복되는 패턴을 통합합니다.
   - fetch_all_pages()  : 인라인 while True: .range() 패턴 통합 (db_utils 위임)
   - batch_upsert()     : for i in range(0, len(records), N): 패턴 통합
   - require_env()      : 필수 환경변수 검증
+  - is_reit()          : 리츠(부동산투자회사) 판별 — 종목 목록 · 재무 수집에서 뺀다
 """
 
 import logging
@@ -164,6 +165,25 @@ def batch_update_existing(sb, table: str, records: list,
 
 
 # ── 환경변수 검증 ─────────────────────────────────────────────────────────────
+
+# 이름 규칙으로 못 잡는 리츠(이름에 '리츠'가 끝에 없음). 맵스리얼티는 지금 '미래에셋맵스리츠'.
+_REIT_NAMES = {"이리츠코크렙", "맵스리얼티"}
+
+
+def is_reit(name: str) -> bool:
+    """리츠(부동산투자회사) 판별 — 종목명 · DART 회사명 기준.
+
+    부동산을 담는 그릇이라 사업 · 재무를 보는 화면에서 의미가 없다(스팩과 같은 이유) → 종목 목록
+    (collect_listed_companies)과 재무 수집(collect_financials · 저녁 재무수집 잡 · 재무백필)에서 뺀다.
+    ⚠️ '리츠'를 포함하는지로 보면 **메리츠금융지주 · 블리츠웨이엔터테인먼트 · 메리츠제1호스팩**까지 걸린다(2026-09 실측).
+    이름이 '리츠'로 끝나는지를 본다 — 상장 리츠는 SK리츠 · 롯데리츠처럼 예외 없이 '리츠'로 끝났다(실측 22/22).
+    DART 회사명은 '(주)케이탑자기관리부동산투자회사'처럼 나와서 '부동산투자회사'도 본다.
+    2026-12-20: 결산이 6개월 · 3개월인 리츠 22곳은 한 사업연도에 같은 종류 보고서가 2~4번 나오는데 DART 재무 API는
+    늦게 낸 것 하나만 줘서 분기 칸이 어긋났다 — 화면에 안 나오는 종목이라 재무 수집에서 뺐다(사용자 결정).
+    """
+    n = (name or "").replace(" ", "").replace("(주)", "").replace("주식회사", "")
+    return n.endswith("리츠") or n.upper().endswith("REIT") or "부동산투자회사" in n or n in _REIT_NAMES
+
 
 def require_env(*names: str) -> dict:
     """

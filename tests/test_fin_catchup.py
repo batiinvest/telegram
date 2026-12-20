@@ -202,3 +202,51 @@ def test_run_catchup_cap_oldest_first(monkeypatch):
     assert calls == [(['Q2A'], '2026', 'Q2'), (['Q3A'], '2026', 'Q3')]
     assert res['missing'] == 3 and res['tried'] == 2
     assert any('상한 2곳만' in m for lv, m in log.lines if lv == 'warning')
+
+
+# ── 리츠 제외(2026-12-20) ────────────────────────────────────────────────
+# 6개월 · 3개월 결산 리츠는 한 사업연도에 같은 종류 보고서가 2~4번인데 DART 재무 API는 늦은 것 하나만 줘서
+# 분기 칸이 어긋났다. 화면에 안 나오는 종목(종목 목록에서 뺌)이라 재무 수집에서도 뺀다.
+
+def test_is_reit():
+    from collect_utils import is_reit
+    for n in ('NH올원리츠', 'SK리츠', 'ESR켄달스퀘어리츠', '이리츠코크렙', '(주)케이탑자기관리부동산투자회사',
+              '에이자기관리부동산투자회사(주)', 'KB스타리츠'):
+        assert is_reit(n), n
+    for n in ('메리츠금융지주', '블리츠웨이엔터테인먼트', '메리츠제1호스팩', '삼성전자', '', None):
+        assert not is_reit(n), n
+
+
+def test_catchup_candidates_skip_reit():
+    df = _df([
+        _r('A', '가', '분기보고서 (2026.09)', '20261113000100'),
+        _r('R', '케이탑리츠', '분기보고서 (2026.09)', '20261113000200'),        # 12월 결산 리츠도 뺀다
+        _r('S', '이리츠코크렙', '사업보고서 (2025.12)', '20261113000300'),       # 이름 규칙 밖 리츠
+    ])
+    assert cf.catchup_candidates(df, {'A', 'R', 'S'}) == {('2026', 'Q3'): ['A']}
+
+
+def test_run_by_corp_codes_drops_reit_before_dart(monkeypatch):
+    """companies에 없는 리츠도 DART 회사 이름으로 채워 넣은 뒤 걸러, 재무 API를 부르지 않는다."""
+    called = []
+
+    class _Dart:
+        def __init__(self, *_): pass
+        def company(self, cc): return {'stock_code': '400760', 'corp_name': 'NH올원리츠'}
+
+    class _Q:
+        def select(self, *_): return self
+        def in_(self, *_): return self
+        def eq(self, *_): return self
+        def execute(self):
+            class R: data = []
+            return R()
+
+    class _SB:
+        def table(self, _): return _Q()
+
+    monkeypatch.setattr(cf, 'OpenDartReader', _Dart)
+    monkeypatch.setattr(cf, '_get_sb', lambda: _SB())
+    monkeypatch.setattr(cf, 'collect_one', lambda *a, **k: called.append(a) or None)
+    assert cf.run_by_corp_codes(['00000001'], '2026', 'Q2') == (0, 0)
+    assert called == []

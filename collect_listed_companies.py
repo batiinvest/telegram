@@ -34,7 +34,7 @@ except ImportError:
     from supabase import create_client as _cs
     def _get_sb(): return _cs(os.getenv("SB_URL",""), os.getenv("SB_SERVICE_KEY",""))
 
-from collect_utils import fetch_all_pages as _fetch_all_pages, batch_upsert
+from collect_utils import fetch_all_pages as _fetch_all_pages, batch_upsert, is_reit
 from kis_client import get_raw_price as _get_raw_price   # 상폐 2차 판정용
 import io, zipfile, re
 import requests
@@ -61,16 +61,8 @@ def _is_spac(name: str) -> bool:
     return '스팩' in n or '기업인수목적' in n
 
 def _is_reit(name: str) -> bool:
-    """리츠(부동산투자회사) 판별 — 종목명 기준.
-
-    부동산을 담는 그릇이라 사업·재무를 보는 화면에서 의미가 없다(스팩과 같은 이유).
-    ⚠️ '리츠'를 포함하는지로 보면 **메리츠금융지주·블리츠웨이엔터테인먼트·
-    메리츠제1호스팩**까지 걸린다(2026-09 실측). 이름이 '리츠'로 끝나는지를 본다 —
-    상장 리츠는 SK리츠·롯데리츠처럼 예외 없이 '리츠'로 끝났다(실측 22/22).
-    이름에 '리츠'가 없는 리츠(맵스리얼티·이리츠코크렙)는 이 규칙으로 못 잡아 수동 처리했다.
-    """
-    n = (name or '').replace(' ', '')
-    return n.endswith('리츠') or n.upper().endswith('REIT') or '부동산투자회사' in n
+    """리츠 판별 — collect_utils.is_reit(재무 수집과 같은 규칙, 설명은 거기에)."""
+    return is_reit(name)
 
 
 def _load_kis_listed() -> dict:

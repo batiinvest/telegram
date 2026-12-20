@@ -22,7 +22,7 @@ log = get_logger(__name__)
 import argparse
 from datetime import datetime
 from typing import Optional
-from collect_utils import batch_upsert
+from collect_utils import batch_upsert, is_reit
 from format_utils import get_prev_quarter
 from fin_rules import is_annual_q4
 
@@ -1305,6 +1305,13 @@ def run_by_corp_codes(corp_codes: list, year: str, quarter: str, max_workers: in
         except:
             pass
 
+    # 리츠는 받지 않는다(collect_utils.is_reit) — companies에 없는 회사도 위에서 DART 이름으로 채워 넣으니 여기서 거른다.
+    # 저녁 재무수집 잡이 먼저 빼지만, 보충 · 이력 수집 등 이 함수를 부르는 모든 길의 안전망.
+    _reits = [t.get('name') for t in targets if is_reit(t.get('name'))]
+    if _reits:
+        log.info(f"[리츠 제외] {len(_reits)}곳: {', '.join(_reits[:10])}")
+        targets = [t for t in targets if not is_reit(t.get('name'))]
+
     if not targets:
         log.warning("수집 대상 없음")
         return 0, 0
@@ -1552,7 +1559,8 @@ def catchup_candidates(df, active):
     has_cls = 'corp_cls' in rows.columns
     for r in rows.to_dict('records'):
         cc = r.get('corp_code') or ''
-        if cc not in active or (has_cls and r.get('corp_cls') not in ('Y', 'K')) or _is_spac(r.get('corp_name')):
+        if (cc not in active or (has_cls and r.get('corp_cls') not in ('Y', 'K'))
+                or _is_spac(r.get('corp_name')) or is_reit(r.get('corp_name'))):
             continue
         y, q = report_quarter(r.get('report_nm'))
         if not q:
@@ -1642,7 +1650,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                 raw_all.extend(res.data)
                 if len(res.data) < 1000: break
                 page += 1
-        targets_raw = [t for t in raw_all if not _is_spac(t.get('name'))]
+        targets_raw = [t for t in raw_all if not _is_spac(t.get('name')) and not is_reit(t.get('name'))]
     else:
         # companies 테이블에서 로드
         q = sb.table("companies").select("name, code")
@@ -1667,7 +1675,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                 if len(res.data) < 1000: break
                 page += 1
 
-        targets_raw = [t for t in targets_raw if not _is_spac(t.get('name'))]
+        targets_raw = [t for t in targets_raw if not _is_spac(t.get('name')) and not is_reit(t.get('name'))]
         # DART 전체 기업 목록에서 corp_code 매핑 (종목코드 기준)
         # corp_names 필터 적용
         if corp_names:

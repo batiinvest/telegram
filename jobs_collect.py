@@ -475,7 +475,13 @@ def job_collect_financials():
                 # 상장사 필터·스팩 제외를 실제 수집 목록(quarter_groups)에 적용.
                 # 예전엔 상장사 필터가 today_corps에만 걸려 비상장 법인(corp_cls E/N)까지 수집돼
                 # stock_code ''로 저장됐다(10-12 고아 229행).
-                _keep = {c['corp_code'] for c in today_corps} - _spac
+                # 리츠도 제외 — 화면에 안 나오고(종목 목록에서 뺌), 6개월 · 3개월 결산이라 한 해 보고서가 2~4번인데
+                # DART 재무 API는 늦은 것 하나만 줘서 분기 칸이 어긋났다(2026-12-20, collect_utils.is_reit)
+                from collect_utils import is_reit as _is_reit
+                _reit = {c['corp_code'] for c in seen.values() if _is_reit(c.get('corp_name'))}
+                if _reit:
+                    logging.info(f"📊 [재무수집] 리츠 제외: {len(_reit)}개")
+                _keep = {c['corp_code'] for c in today_corps} - _spac - _reit
                 for _qk in list(quarter_groups.keys()):
                     quarter_groups[_qk] = [cc for cc in quarter_groups[_qk] if cc in _keep]
                     if not quarter_groups[_qk]:
