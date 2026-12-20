@@ -7,6 +7,9 @@
 - DART 금액 단위 오류(1,000배 · 100만 배)는 받은 자산총계 ÷ 저장된 자산총계로 판정해 나눈다
   (저장값은 수집기가 이미 바로잡은 값).
 - 이미 liquid_funds가 있는 행은 건너뛴다 — 중간에 끊겨도 다시 돌리면 이어서 한다.
+- 받은 자산총계가 저장된 자산총계와 다르면(±0.5%, 단위 오류 말고) 다른 기간 보고서라 건너뛴다(12-20 추가).
+  결산이 6개월인 리츠는 한 사업연도에 반기보고서가 두 번 나오고 API는 늦은 것만 줘서, 8월에 2026.03 보고서로
+  저장한 행에 2026.09 현금이 들어갔다(NH올원리츠 · 이리츠코크렙) — 바로잡기는 scripts/fix_cash_period.py.
 
 사용 (서버 /home/kjhofone, financials에 세 칸을 만든 뒤):
   python3 scripts/backfill_cash_runway.py --codes 174900,141080     # 몇 종목만, 저장 안 함(보기만)
@@ -94,6 +97,11 @@ for i, r in enumerate(todo, 1):
                         vals = {k: (int(round(v / div)) if v is not None else None) for k, v in vals.items()}
                         print(f"  [단위] {r['corp_name']}: DART 금액이 저장값의 {div:,}배 → ÷{div:,}", flush=True)
                         break
+                else:
+                    if abs(ratio - 1) > 0.005:
+                        print(f"  [기간 어긋남] {r['corp_name']} {y}{qtr}: DART 자산총계가 저장값의 {ratio:.3f}배 → 건너뜀", flush=True)
+                        skip += 1
+                        continue
         show = " · ".join(f"{k}={v / 1e8:,.0f}억" if v is not None else f"{k}=없음" for k, v in vals.items())
         if codes or i % 100 == 0:
             print(f"  [{i}/{len(todo)}] {r['corp_name']} {y}{qtr} {fs}: {show}", flush=True)

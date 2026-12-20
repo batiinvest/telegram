@@ -82,3 +82,58 @@ def test_double_count_guard():
 def test_no_ord_column():
     df = pd.DataFrame([{'sj_div': 'BS', 'account_id': 'x', 'account_nm': '현금및현금성자산', 'thstrm_amount': '1'}])
     assert cf._pick_cash(df) == dict.fromkeys(cf.CASH_COLS)
+
+
+# ── 원문 재무상태표로 바로잡기(scripts/fix_cash_period.py, 2026-12-20) ──
+# 결산 6개월 리츠는 한 사업연도에 반기보고서가 두 번이라 DART API가 늦은 것만 준다 → 저장된 행과 기간이 같은
+# 보고서 원문(뷰어 HTML) 표에서 다시 계산한다. NH올원리츠 '반기보고서 (2026.03)' 연결 재무상태표 앞부분 그대로.
+import importlib.util as _ilu
+import pathlib as _pl
+
+_spec = _ilu.spec_from_file_location(
+    "fix_cash_period", _pl.Path(__file__).resolve().parent.parent / "scripts" / "fix_cash_period.py")
+fcp = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(fcp)
+
+_NH_HTML = """<html><body>
+<table><tr><td>연결 재무상태표</td></tr><tr><td>제 13 기 반기말 2026.03.31 현재</td></tr>
+<tr><td>제 12 기말 2025.12.31 현재</td></tr><tr><td>(단위 : 원)</td></tr></table>
+<table><thead><tr><th></th><th>제 13 기 반기말</th><th>제 12 기말</th></tr></thead><tbody>
+<tr><td>자산</td><td></td><td></td></tr>
+<tr><td>유동자산</td><td>33,629,949,919</td><td>43,097,421,447</td></tr>
+<tr><td>현금및현금성자산 (주5)</td><td>9,030,084,175</td><td>11,061,657,894</td></tr>
+<tr><td>단기금융자산</td><td>15,735,541,427</td><td>23,569,938,752</td></tr>
+<tr><td>당기손익-공정가치측정금융자산</td><td>1,425,188,105</td><td>1,183,337,388</td></tr>
+<tr><td>매출채권및기타채권</td><td>6,276,004,886</td><td>6,119,828,116</td></tr>
+<tr><td>기타유동자산</td><td>1,163,131,326</td><td>1,162,659,297</td></tr>
+<tr><td>비유동자산</td><td>883,894,391,493</td><td>885,669,175,876</td></tr>
+<tr><td>투자부동산</td><td>846,091,558,794</td><td>847,939,564,260</td></tr>
+<tr><td>투자자산</td><td>36,073,961,600</td><td>36,106,361,600</td></tr>
+<tr><td>자산총계</td><td>917,524,341,412</td><td>928,766,597,323</td></tr>
+<tr><td>부채</td><td></td><td></td></tr>
+<tr><td>유동부채</td><td>154,998,670,197</td><td>158,716,743,026</td></tr>
+</tbody></table>
+<table><tr><td>연결 포괄손익계산서</td></tr><tr><td>(단위 : 원)</td></tr></table>
+</body></html>"""
+
+
+def test_parse_bs_html_matches_stored_period():
+    bs, ta = fcp.parse_bs_html(_NH_HTML)
+    assert ta == 917_524_341_412                       # 저장된 2026 Q2 행의 자산총계(9,175억)와 같은 기간
+    got = cf._pick_cash(bs)
+    assert got["cash_equivalents"] == 9_030_084_175   # 주석 번호 '(주5)'를 떼고 현금으로 읽음
+    assert got["liquid_funds"] == 9_030_084_175 + 15_735_541_427 + 1_425_188_105
+    assert got["lt_fin_assets"] == 0                   # 투자자산은 금융자산 이름이 아님(API 판정과 같음)
+
+
+def test_parse_bs_html_unit_thousand():
+    html = _NH_HTML.replace("(단위 : 원)", "(단위 : 천원)", 1)
+    bs, ta = fcp.parse_bs_html(html)
+    assert ta == 917_524_341_412 * 1_000
+
+
+def test_close_and_doc_pick():
+    assert fcp.close(9175, 9180) and not fcp.close(8355, 9175) and not fcp.close(None, 9175)
+    subs = pd.DataFrame({"title": ["1. 요약재무정보", "2. 연결재무제표", "3. 연결재무제표 주석", "4. 재무제표"],
+                         "url": ["a", "b", "c", "d"]})
+    assert fcp._bs_doc_url(subs, True) == "b" and fcp._bs_doc_url(subs, False) == "d"
