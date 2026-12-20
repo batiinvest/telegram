@@ -63,7 +63,7 @@ from jobs_collect import (
 from jobs_briefing import (
     job_lunch_briefing, job_naver_report, job_daily_closing, job_kind_ir,  # noqa: F401 — kind_ir 발송 중단, 복원용
     job_industry_summary,
-    job_pro_channel_check, job_telethon_session_check, job_daily_ops_summary, job_disclosure_digest,
+    job_pro_channel_check, job_telethon_session_check, job_rooms_member_sync, job_daily_ops_summary, job_disclosure_digest,
     job_saturday_main_ranking, job_saturday_flow_summary, job_saturday_industry_report,
     job_sunday_industry_recap, job_sunday_company_diagnosis,
 )
@@ -191,6 +191,7 @@ def run_scheduler():
 
     schedule.every().day.at("09:00").do(_threaded(job_pro_channel_check))  # 프로 채널 구독 만료 체크
     schedule.every().day.at("09:02").do(_threaded(job_telethon_session_check))  # 관리자 계정 세션 점검(풀리면 관리자 DM)
+    schedule.every().day.at("07:10").do(_threaded(job_rooms_member_sync))  # 채팅방 멤버 수 매일 다시 세기(주말 포함, ~30초)
     # KIND IR자료(09:05·18:10) 발송 중단 (2026-10-03) — kind.krx.co.kr이 08-13부터 이 서버 IP를
     # 403 차단(다른 KRX 사이트는 정상, 한국 IP는 정상). 한국 IP 경유 수단이 생기면 두 줄 복원:
     #   schedule.every().day.at("09:05").do(_threaded(job_kind_ir))

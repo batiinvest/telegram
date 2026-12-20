@@ -862,10 +862,10 @@ class KisMyStockScanner:
         # 79개 방 순회는 수 초~십수 초 — 리스너를 막지 않게 별도 스레드, 결과는 spam_guard 세션으로 회신
         def _work():
             if unban:
-                n = _sg.unban_all(target)
+                n = _sg.unban_all(target, reason="그룹 답장 /차단해제", name=tname)
                 t = f"♻️ <b>{_h.escape(tname)}</b> (id <code>{target}</code>) — {n}개 방 차단 해제"
             else:
-                n = _sg.ban_all(target)
+                n = _sg.ban_all(target, reason="그룹 답장 /차단", names={target: tname})
                 t = f"🚫 <b>{_h.escape(tname)}</b> (id <code>{target}</code>) — {n}개 방에서 차단·메시지 삭제"
             _sg._tg("sendMessage", chat_id=chat_id, reply_to_message_id=mid, text=t, parse_mode="HTML")
         threading.Thread(target=_work, daemon=True).start()
@@ -912,7 +912,7 @@ class KisMyStockScanner:
         if action == 'ban':
             uid = parts[2]
             cid = parts[3]
-            ok = _sg.ban_in(cid, uid)
+            ok = _sg.ban_in(cid, uid, reason='스팸 알림 버튼(이 방)')
             answer('🚫 차단됨' if ok else '차단 실패', alert=not ok)
             edit_append((chr(10) + chr(10) + '🚫 이 방에서 차단됨') if ok else (chr(10) + chr(10) + '⚠️ 차단 실패'))
             return
@@ -932,7 +932,7 @@ class KisMyStockScanner:
             uid = parts[2]
             answer('🚫 전체 방 차단 진행 중…')
             def _ban():
-                n = _sg.ban_all(uid)
+                n = _sg.ban_all(uid, reason='스팸 알림 버튼')
                 _bg_edit(chr(10) + chr(10) + '🚫 전체 차단 완료(' + str(n) + '개 방)')
             threading.Thread(target=_ban, daemon=True).start()
             return
@@ -940,7 +940,7 @@ class KisMyStockScanner:
             uid = parts[2]
             answer('♻️ 차단 해제 진행 중…')
             def _unban():
-                n = _sg.unban_all(uid)
+                n = _sg.unban_all(uid, reason='알림 버튼 차단 해제')
                 _bg_edit(chr(10) + chr(10) + '♻️ 차단 해제 완료(' + str(n) + '개 방)')
             threading.Thread(target=_unban, daemon=True).start()
             return

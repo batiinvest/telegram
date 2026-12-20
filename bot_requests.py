@@ -13,6 +13,10 @@
 #   sync_desc     {room_id?}                      — 종목방 그룹 설명(소개글) 표준양식 일괄 교체
 #   ping          {}                              — getMe 연결 테스트
 #   fill_corp_code {company_id}                   — 종목 관리 '+추가' 직후 DART 고유번호(corp_code) 채우기
+#   member_search / member_kick / member_ban_all / member_unban_all — 앱 '멤버 관리'(member_admin.py, admin만)
+#                  member_search는 1~3분이라 따로 스레드(한 번에 하나) — 그동안 공지·동기화가 밀리지 않게
+#
+# 전체 동기화(sync_all·매일 07:10 자동)가 끝나면 app_config 'rooms_synced_at'에 시각을 남긴다 — 앱 대시보드 표시용.
 #
 # status: pending → processing → done | error   (result JSONB에 요약/오류)
 # 테이블 미생성 시(sql/bot_requests.sql 실행 전) 조용히 스킵.
@@ -35,6 +39,9 @@ from logger_config import mask_secrets
 TG_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
 
 _running = False   # 동시 처리 방지 — 느린 sync_all이 다음 tick과 겹치지 않게
+_MEMBER_TYPES = ('member_search', 'member_kick', 'member_ban_all', 'member_unban_all')
+_SLOW_ALONE = ('member_search',)            # 1~3분 — 따로 스레드, 한 번에 하나
+_slow_lock = threading.Lock()
 
 
 def _tg(method: str, params: dict):
@@ -120,6 +127,16 @@ def _handle_sync(sb, requested_by=None, room_id=None):
     if room_id and last_members is None:
         raise ValueError('조회 실패 — Chat ID 확인')
     result = {'total': len(rooms), 'updated': updated}
+    if not room_id:
+        # 대시보드 '기업방 멤버 · 동기화 MM-DD HH:MM' — 멤버 수가 언제 센 숫자인지(12-20)
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            sb.table('app_config').upsert({'key': 'rooms_synced_at', 'value': now, 'updated_at': now,
+                                           'description': '채팅방 멤버 수 마지막 전체 동기화 시각(UTC)'},
+                                          on_conflict='key').execute()
+            result['synced_at'] = now
+        except Exception as e:
+            logging.warning(f"[BotReq] 동기화 시각 기록 실패: {e}")
     if room_id:
         result['members'] = last_members
     return result
@@ -303,6 +320,9 @@ def _process_one(sb, req):
             result = _handle_sync_desc(sb, payload)
         elif rtype == 'fill_corp_code':
             result = _handle_fill_corp_code(sb, payload)
+        elif rtype in _MEMBER_TYPES:
+            import member_admin
+            result = member_admin.handle(rtype, sb, payload, by)
         elif rtype == 'ping':
             b = _tg('getMe', {})
             result = {'username': b.get('username'), 'first_name': b.get('first_name')}
@@ -356,6 +376,18 @@ def process_bot_requests():
         global _running
         try:
             for req in reqs:
+                if req.get('req_type') in _SLOW_ALONE:
+                    # 멤버 이름 검색(1~3분)은 따로 — 이미 하나 도는 중이면 pending 그대로 두고 다음 tick에
+                    if not _slow_lock.acquire(blocking=False):
+                        continue
+
+                    def _alone(r=req):
+                        try:
+                            _process_one(sb, r)
+                        finally:
+                            _slow_lock.release()
+                    threading.Thread(target=_alone, name='Thread-BotReqSlow', daemon=True).start()
+                    continue
                 _process_one(sb, req)
         finally:
             _running = False

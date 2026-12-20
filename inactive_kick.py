@@ -29,6 +29,7 @@ from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError
 from telethon.tl.types import (
     UserStatusOffline, UserStatusLastMonth,
+    UserStatusOnline, UserStatusRecently, UserStatusLastWeek,
 )
 from telethon.tl.types import ChannelParticipantsAdmins
 
@@ -364,23 +365,42 @@ def job_inactive_kick():
 
 
 def _all_search_rooms():
-    """검색 대상 전체 방 — 숫자 chat_id + @username 모두 (본방/산업방 포함)."""
-    rows = _sb().table("rooms").select("name,chat_id").execute().data or []
+    """검색 대상 전체 방 — 숫자 chat_id + @username 모두 (본방/산업방 포함). [(cid, 방이름, room_id)]"""
+    rows = _sb().table("rooms").select("id,name,chat_id").execute().data or []
     out = []
     for r in rows:
         c = str(r.get("chat_id") or "").strip()
         if not c:
             continue
         cid = int(c) if c.lstrip("-").isdigit() else c
-        out.append((cid, r["name"]))
+        out.append((cid, r["name"], r.get("id")))
     return out
 
 
-def _sm_add(found, u, nm):
+def last_seen(u):
+    """마지막 접속 — 사람이 읽는 말. 숨긴 사람은 텔레그램이 알려 주지 않는다."""
+    if getattr(u, "deleted", False):
+        return "삭제된 계정"
+    st = getattr(u, "status", None)
+    if isinstance(st, UserStatusOnline):
+        return "접속 중"
+    if isinstance(st, UserStatusRecently):
+        return "최근"
+    if isinstance(st, UserStatusOffline) and st.was_online:
+        return st.was_online.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+    if isinstance(st, UserStatusLastWeek):
+        return "1주 안"
+    if isinstance(st, UserStatusLastMonth):
+        return "1달 안"
+    return "숨김"
+
+
+def _sm_add(found, u, nm, rid=None):
     e = found.get(u.id)
     if e:
         if nm not in e["rooms"]:
             e["rooms"].append(nm)
+            e["room_list"].append({"room_id": rid, "name": nm})
     else:
         un = (u.username or "")
         found[u.id] = {
@@ -388,30 +408,33 @@ def _sm_add(found, u, nm):
             "name": _display_name(u),
             "username": ("@" + un) if un else "",
             "rooms": [nm],
+            "room_list": [{"room_id": rid, "name": nm}],
+            "last_seen": last_seen(u),
         }
 
 
-def search_members_by_name(query, limit=8, deep=True):
+def search_members(query, limit=8, deep=True):
     """이름/username 부분일치로 전체 방(숫자 id + @username) 멤버 검색.
     1) 서버측 prefix 검색(빠름) → 2) 결과 없으면 수동 전체 스캔(부분일치, 중간 매칭까지).
-    반환: [{'id':int,'name':str,'username':str,'rooms':[방이름,...]}] — 정확일치·다방 우선."""
+    반환: [{'id','name','username','rooms':[방이름…],'room_list':[{room_id,name}…],'last_seen'}] — 정확일치·다방 우선.
+    (앱 '멤버 관리'는 room_list로 방마다 '내보내기'를 건다)"""
     q = str(query).strip()
     ql = q.lower()
     found = {}
     rooms = _all_search_rooms()
     with _client() as client:
         # 1) 빠른 서버측 prefix 검색
-        for cid, nm in rooms:
+        for cid, nm, rid in rooms:
             try:
                 for u in client.iter_participants(cid, search=q):
                     if getattr(u, "bot", False):
                         continue
-                    _sm_add(found, u, nm)
+                    _sm_add(found, u, nm, rid)
             except Exception:
                 continue
         # 2) prefix로 못 찾으면 수동 부분일치 전체 스캔
         if not found and deep:
-            for cid, nm in rooms:
+            for cid, nm, rid in rooms:
                 try:
                     for u in client.iter_participants(cid):
                         if getattr(u, "bot", False):
@@ -419,12 +442,29 @@ def search_members_by_name(query, limit=8, deep=True):
                         dn = (_display_name(u) or "").lower()
                         un = (u.username or "").lower()
                         if ql in dn or ql in un:
-                            _sm_add(found, u, nm)
+                            _sm_add(found, u, nm, rid)
                 except Exception:
                     continue
     out = list(found.values())
     out.sort(key=lambda c: (0 if c["name"] == q else 1, -len(c["rooms"])))
     return out[:limit]
+
+
+def search_members_by_name(query, limit=8, deep=True):
+    """봇 DM '아이디 차단' 이름 검색용 — 예전 반환 모양 그대로({id,name,username,rooms})."""
+    return [{k: c[k] for k in ("id", "name", "username", "rooms")}
+            for c in search_members(query, limit=limit, deep=deep)]
+
+
+def resolve_username(username):
+    """@아이디 → (uid, 표시이름). 봇 getChat은 봇이 아는 사람만 되지만 관리자 계정은 공개 아이디면 다 찾는다."""
+    un = str(username).strip().lstrip("@")
+    with _client() as client:
+        from telethon.tl.types import User
+        u = client.get_entity(un)
+        if not isinstance(u, User):
+            raise ValueError("사람 계정이 아닙니다(채널·그룹)")
+        return int(u.id), _display_name(u)
 
 
 if __name__ == "__main__":

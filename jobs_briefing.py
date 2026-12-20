@@ -192,6 +192,21 @@ def job_pro_channel_check():
 
 
 @_job()
+def job_rooms_member_sync():
+    """매일 07:10 — 모든 채팅방 멤버 수 다시 세기(봇 getChatMemberCount, 약 20~40초).
+    12-20 전엔 앱 '동기화' 버튼을 누를 때만 셌다(대시보드 멤버 수가 언제 숫자인지 몰랐음).
+    끝나면 app_config 'rooms_synced_at'에 시각, 바뀐 방은 sync_logs에 남는다(bot_requests._handle_sync)."""
+    try:
+        import bot_requests as _br
+        from db_client import get_supabase_client
+        res = _br._handle_sync(get_supabase_client())
+        logging.info(f"👥 [멤버 수 동기화] {res.get('total')}개 방 중 {res.get('updated')}개 바뀜")
+    except Exception as e:
+        logging.error(f"❌ [멤버 수 동기화] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
 def job_telethon_session_check():
     """매일 09:02 — 관리자 계정(Telethon) 세션 점검. 로그아웃이면 관리자 DM으로 재로그인 안내.
     10-29~12-12 세션이 풀린 걸 모른 채 지내다 스팸 대응 중 이름 검색이 막혀서야 알았다."""

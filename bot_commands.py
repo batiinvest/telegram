@@ -520,7 +520,7 @@ def _run_ban(chat_id, uid, query):
             if not target:
                 _post('sendMessage', chat_id=chat_id, text='❌ ' + str(disp))
                 return
-            n = _sg.ban_all(target)
+            n = _sg.ban_all(target, reason='봇 아이디 차단', names={target: str(disp)})
             _post('sendMessage', chat_id=chat_id, parse_mode='HTML',
                   text='🚫 <b>' + _h.escape(str(disp)) + '</b> (id <code>' + str(target) + '</code>) — ' + str(n) + '개 방에서 차단',
                   reply_markup={'inline_keyboard': [[{'text': '♻️ 차단 해제', 'callback_data': 'SPAM|unban|' + str(target)}]]})
@@ -568,7 +568,7 @@ def _run_unban(chat_id, uid, query):
         if not target:
             _post('sendMessage', chat_id=chat_id, text='❌ ' + str(disp))
             return
-        n = _sg.unban_all(target)
+        n = _sg.unban_all(target, reason='봇 차단 해제', name=str(disp))
         _post('sendMessage', chat_id=chat_id, parse_mode='HTML',
               text='♻️ <b>' + _h.escape(str(disp)) + '</b> (id <code>' + str(target) + '</code>) — ' + str(n) + '개 방에서 차단 해제',
               reply_markup={'inline_keyboard': [[{'text': '🚫 다시 차단', 'callback_data': 'SPAM|banall|' + str(target)}]]})

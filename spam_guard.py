@@ -369,7 +369,8 @@ _AUTO_BAN_QUIET = 3600     # 이 시간 안의 같은 계정 글은 지우기만
 
 def _auto_ban_and_notify(chat, frm, text, reason, deleted, message_id, edited, links):
     try:
-        n = ban_all(frm.get("id"))
+        n = ban_all(frm.get("id"), source="auto", reason=f"자동 차단 — {reason}",
+                    names={frm.get("id"): _who(frm)})
     except Exception as e:
         log.warning(f"[spam] 자동 차단 실패 uid={frm.get('id')}: {e}")
         n = -1
@@ -600,7 +601,7 @@ def flood_action(key, action, clicked_mid=None):
         todo = _pending_deletes(b)
     status = []
     if uids:
-        res, nrooms = ban_many(uids)
+        res, nrooms = ban_many(uids, reason="같은 문구 도배 — 알림 버튼", names=dict(b["users"]))
         with _LOCK:
             b["banned"].update(u for u, k in res.items() if k)
             b["handled"] = "ban"
@@ -615,8 +616,22 @@ def flood_action(key, action, clicked_mid=None):
 
 
 # ── 차단 (관리자 콜백에서 호출) ────────────────────────────
-def ban_in(chat_id, uid):
-    return _tg("banChatMember", chat_id=int(chat_id), user_id=int(uid)).get("ok", False)
+def _ban_log():
+    """차단 기록(ban_log.py) — 없거나 실패해도 차단은 그대로."""
+    try:
+        import ban_log
+        return ban_log
+    except Exception:
+        return None
+
+
+def ban_in(chat_id, uid, *, source="bot", reason="", name="", room_name=None, by=None):
+    ok = _tg("banChatMember", chat_id=int(chat_id), user_id=int(uid)).get("ok", False)
+    bl = _ban_log()
+    if bl and ok:
+        bl.record("ban_room", uid, name=name, room_name=room_name or str(chat_id), rooms_ok=1, rooms_total=1,
+                  source=source, reason=reason, by=by)
+    return ok
 
 
 def _sb_client():
@@ -640,28 +655,38 @@ def _all_room_cids():
     return out
 
 
-def ban_many(uids):
-    """여러 계정을 모든 방(산업 포함)에서 차단. ({uid: 성공 방 수}, 전체 방 수)."""
+def ban_many(uids, *, source="bot", reason="", names=None, by=None):
+    """여러 계정을 모든 방(산업 포함)에서 차단. ({uid: 성공 방 수}, 전체 방 수).
+    source/reason/names/by는 차단 기록(member_bans)용 — 앱 '멤버 관리'의 차단 기록에 뜬다."""
     cids = _all_room_cids()
     res = {int(u): 0 for u in uids}
     for cid in cids:
         for u in res:
             if _tg("banChatMember", chat_id=cid, user_id=u).get("ok"):
                 res[u] += 1
+    bl = _ban_log()
+    if bl:
+        bl.record_many("ban_all", res, names=names, rooms_total=len(cids),
+                       source=source, reason=reason, by=by)
     return res, len(cids)
 
 
-def ban_all(uid):
-    """모든 방(산업 포함)에서 차단. 성공 방 수 반환."""
-    return ban_many([uid])[0][int(uid)]
+def ban_all(uid, **kw):
+    """모든 방(산업 포함)에서 차단. 성공 방 수 반환. kw = ban_many의 기록용 인자."""
+    return ban_many([uid], **kw)[0][int(uid)]
 
 
-def unban_all(uid):
+def unban_all(uid, *, source="bot", reason="", name="", by=None):
     """모든 방에서 차단 해제(only_if_banned). 해제 방 수 반환."""
     n = 0
-    for cid in _all_room_cids():
+    cids = _all_room_cids()
+    for cid in cids:
         if _tg("unbanChatMember", chat_id=cid, user_id=int(uid), only_if_banned=True).get("ok"):
             n += 1
+    bl = _ban_log()
+    if bl:
+        bl.record("unban_all", uid, name=name, rooms_ok=n, rooms_total=len(cids),
+                  source=source, reason=reason, by=by)
     return n
 
 
