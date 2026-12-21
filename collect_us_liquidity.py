@@ -37,6 +37,7 @@
 
 import io
 import json
+import os
 import math
 import time
 from datetime import datetime, timedelta, timezone
@@ -52,6 +53,7 @@ log = get_logger(__name__)
 
 TABLE = 'us_liquidity_daily'
 FRED_CSV = 'https://fred.stlouisfed.org/graph/fredgraph.csv'
+FRED_API = 'https://api.stlouisfed.org/fred/series/observations'   # 공식 API(키 필요)
 START_DATE = '2023-01-01'      # 원본 START_DATE
 EVENT_DATE = '2024-08-05'      # 원본 엔캐리 청산 기준 사건
 PAUSE = 0.3
@@ -77,25 +79,46 @@ def _has_schema(sb) -> bool:
 
 
 def fetch_fred(code: str, tries: int = 3):
-    """FRED 한 계열 → pandas Series(날짜 색인). 빈 값('.')은 NaN."""
+    """FRED 한 계열 → pandas Series(날짜 색인). 빈 값('.')은 NaN.
+
+    공식 API(.env FRED_API_KEY)를 먼저 쓴다 — 2026-12-19부터 fredgraph.csv가 이 서버
+    IP에서 Akamai 엣지 차단(403 Access Denied)이라 UA를 바꿔도 못 받는다. 같은 호스트의
+    fredgraph.png는 열리므로 CSV 내려받기 경로만 막힌 것이고, api.stlouisfed.org는 뚫려 있다.
+    키가 없으면 기존 CSV로 떨어진다(차단되지 않은 망에서는 그대로 동작).
+    ⚠️ CSV 경로에 User-Agent 'Mozilla/5.0'을 보내면 응답이 오지 않는다(2026-11-12 확인) —
+    requests 기본값으로 보낼 것.
+    """
     import pandas as pd
     import requests
 
+    key = os.environ.get('FRED_API_KEY')
     err = None
     for i in range(tries):
         try:
-            r = requests.get(FRED_CSV, params={'id': code, 'cosd': START_DATE}, timeout=30)
-            r.raise_for_status()
-            d = pd.read_csv(io.StringIO(r.text), na_values='.')
-            if d.shape[1] < 2 or d.empty:
-                raise ValueError(f'응답 형식이 다릅니다: {r.text[:80]!r}')
-            s = pd.Series(pd.to_numeric(d.iloc[:, 1], errors='coerce').values,
-                          index=pd.to_datetime(d.iloc[:, 0]), name=code)
+            if key:
+                r = requests.get(FRED_API, timeout=30,
+                                 params={'series_id': code, 'api_key': key, 'file_type': 'json',
+                                         'observation_start': START_DATE})
+                r.raise_for_status()
+                obs = r.json().get('observations') or []
+                if not obs:
+                    raise ValueError('관측치가 비었습니다')
+                s = pd.Series(pd.to_numeric([o.get('value') for o in obs], errors='coerce'),
+                              index=pd.to_datetime([o['date'] for o in obs]), name=code)
+            else:
+                r = requests.get(FRED_CSV, params={'id': code, 'cosd': START_DATE}, timeout=30)
+                r.raise_for_status()
+                d = pd.read_csv(io.StringIO(r.text), na_values='.')
+                if d.shape[1] < 2 or d.empty:
+                    raise ValueError(f'응답 형식이 다릅니다: {r.text[:80]!r}')
+                s = pd.Series(pd.to_numeric(d.iloc[:, 1], errors='coerce').values,
+                              index=pd.to_datetime(d.iloc[:, 0]), name=code)
             return s[s.index >= pd.Timestamp(START_DATE)].sort_index()
         except Exception as e:
             err = e
             time.sleep(1.5 * (i + 1))
-    raise RuntimeError(f'FRED {code} 받기 실패: {err}')
+    hint = '' if key else ' (.env FRED_API_KEY 없음 — CSV 경로는 서버 IP가 차단됨)'
+    raise RuntimeError(f'FRED {code} 받기 실패{hint}: {err}')
 
 
 def fetch_all():

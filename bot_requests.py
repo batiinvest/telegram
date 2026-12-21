@@ -123,7 +123,17 @@ def _handle_sync(sb, requested_by=None, room_id=None):
                 updated += 1
         time.sleep(0.15)
     if logs:
-        sb.table('sync_logs').insert(logs).execute()
+        try:
+            sb.table('sync_logs').insert(logs).execute()
+        except Exception as e:
+            # synced_by 칸이 아직 없는 DB(PGRST204) — 그 칸만 빼고 다시 넣어 기록 자체는 남긴다.
+            # 컬럼 추가는 sql/sync_logs_synced_by.sql (프론트 pages.js가 요청자별로 묶어 보여줌).
+            if 'synced_by' not in str(e):
+                raise
+            logging.warning('[BotReq] sync_logs.synced_by 칸 없음 — 요청자 빼고 기록'
+                            ' (sql/sync_logs_synced_by.sql 실행 필요)')
+            sb.table('sync_logs').insert(
+                [{k: v for k, v in g.items() if k != 'synced_by'} for g in logs]).execute()
     if room_id and last_members is None:
         raise ValueError('조회 실패 — Chat ID 확인')
     result = {'total': len(rooms), 'updated': updated}
