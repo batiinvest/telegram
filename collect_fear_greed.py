@@ -34,6 +34,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 from managers import kis_auth
 
 log = get_logger(__name__)
@@ -233,7 +234,7 @@ def collect_ktb_yields(sb=None, start: str = None) -> int:
     sb.table('market_snapshot').upsert({'kind': KTB_KIND, 'base_date': iso[-1], 'payload': payload,
                                         'updated_at': datetime.now(timezone.utc).isoformat()},
                                        on_conflict='kind,base_date').execute()
-    sb.table('market_snapshot').delete().eq('kind', KTB_KIND).lt('base_date', iso[-1]).execute()   # 한 줄만 둔다
+    prune_snapshot(sb, 'market_snapshot', KTB_KIND, iso[-1])   # 한 줄만 둔다
     log.info("[피어앤그리드] 국고채 금리 %d일 (%s~%s, 최신 5년 %.3f · 10년 %.3f)",
              len(iso), iso[0], iso[-1], payload['y5'][-1], payload['y10'][-1])
     # 지수 최신일보다 금리가 늦으면 새 식 피어앤그리드는 그날이 빠진다 → 다음 실행(21:05 · 07:55)이 채우는지 보려고 남긴다

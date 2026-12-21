@@ -21,6 +21,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -185,7 +186,7 @@ def run(dry: bool = False) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (date.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()
+        prune_snapshot(sb, TABLE, KIND, cutoff)
     t = p['table']
     log.info(f"[ETF좌수] {'dry-run ' if dry else ''}{p['asof']} · {p['observations']}일 · ETF {p['n_etf']} · 업종 대상 {p['n_target']}"
              f" · {p['sort_basis']} > 0 {p['n_positive']} → Top{len(t)}" + (f" · 1위 {t[0]['name']} {t[0]['g1']}" if t else ''))

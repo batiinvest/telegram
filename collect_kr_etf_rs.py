@@ -49,6 +49,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = get_logger(__name__)
 
@@ -592,7 +593,7 @@ def run(dry: bool = False, start: str = DATA_START) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()
+        prune_snapshot(sb, TABLE, KIND, cutoff)
     bt = p['bt']
     log.info(f"[한국ETF] {'dry-run ' if dry else ''}{p['asof']} 종목 {p['n']} · 쏠림 {p['crowd']['value']} · Breadth {p['breadth']['now']['ma5']} · "
              f"RS 70 이상 {sum(1 for r in p['rs'] if (r['norm'] or 0) >= 70)}개 · 전략 {bt.get('start')}~ "

@@ -78,3 +78,24 @@ def iter_pages(query_builder, page_size: int = 1000):
         if len(rows) < page_size:
             break
         page += 1
+
+
+def prune_snapshot(sb, table: str, kind: str, cutoff: str, attempts: int = 2) -> bool:
+    """market_snapshot 보존기간 정리 — 실패해도 잡을 실패시키지 않는다.
+
+    본 성과물(upsert)이 끝난 뒤의 뒷정리라, 여기서 터져도 그날 데이터는 멀쩡하고
+    다음 회차가 같은 조건으로 다시 지우므로 자가복구된다. 그런데 Supabase 연결이
+    일시적으로 끊기면(httpx 'Server disconnected') 이 한 줄 때문에 잡 실패 알림이
+    울렸다 — 2026-12-21 job_kr_etf_shares(데이터는 19:40:10에 정상 저장됨).
+    그래서 한 번 더 시도하고, 그래도 안 되면 경고만 남기고 True 경로를 막지 않는다.
+    """
+    for i in range(attempts):
+        try:
+            sb.table(table).delete().eq('kind', kind).lt('base_date', cutoff).execute()
+            return True
+        except Exception as e:
+            if i + 1 < attempts:
+                time.sleep(1)
+                continue
+            log.warning(f'[보존정리] {table}/{kind} < {cutoff} 실패 — 다음 회차에 다시 정리: {e}')
+    return False

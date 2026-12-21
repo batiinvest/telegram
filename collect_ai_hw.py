@@ -39,6 +39,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = get_logger(__name__)
 
@@ -239,7 +240,7 @@ def run(dry: bool = False) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()   # 3년 계열이 통째로 들어 있어 지난 줄은 조금만
+        prune_snapshot(sb, TABLE, KIND, cutoff)   # 3년 계열이 통째로 들어 있어 지난 줄은 조금만
     la = p['latest']
     log.info(f"[AI하드웨어] {'dry-run ' if dry else ''}{p['asof']} 종목 {p['n']}/{p['total']} · Breadth MA5 {la['ma5']} "
              f"(5일 {la['s5']:+.1f} · 10일 {la['s10']:+.1f}) · 단계 {la['risk']}"

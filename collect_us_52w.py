@@ -62,6 +62,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = get_logger(__name__)
 
@@ -737,7 +738,7 @@ def run(dry: bool = False) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()
+        prune_snapshot(sb, TABLE, KIND, cutoff)
     e = p['enh']
     st = e['status']
     port = ', '.join(f"{x['t']} {x['cur']:.0f}%" for x in e['positions'] if (x['cur'] or 0) > 0) or '현금 100%'

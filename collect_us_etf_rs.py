@@ -46,6 +46,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = get_logger(__name__)
 
@@ -309,7 +310,7 @@ def run(dry: bool = False) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()
+        prune_snapshot(sb, TABLE, KIND, cutoff)
     strong = sum(1 for e in p['etfs'] if (e['norm'] or 0) >= 70)
     full = sum(1 for a in p['align'] if a['full'])
     top = (p['lists']['sor10']['ranks'] or [[]])[-1][:3]

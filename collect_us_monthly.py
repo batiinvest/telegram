@@ -28,6 +28,7 @@ from collections import deque
 from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
+from db_utils import prune_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -478,7 +479,7 @@ def run(dry: bool = False) -> dict:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (date.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).isoformat()
-        sb.table(TABLE).delete().eq('kind', KIND).lt('base_date', cutoff).execute()
+        prune_snapshot(sb, TABLE, KIND, cutoff)
     c, v = p['confirmed'], p['preview']
     log.info(f"[미국월간] {'dry-run ' if dry else ''}{p['asof']} {VERSION} ETF {p['n_etf']} · 업종 {len(p['sectors'])}"
              f" · 확정 {c['sd']} {c['mode']} {c['exp']} {','.join(c['sel']) or '-'} · 예상 {v['mode']} {v['exp']} {','.join(v['sel']) or '-'}"
