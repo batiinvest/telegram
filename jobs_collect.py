@@ -919,92 +919,22 @@ def job_collect_market():
 
 
 def _check_market_warnings():
-    """
-    모니터링 종목 중 관리종목·투자유의·시장경보 진입 종목 감지 → 개인 채팅방 알림.
-    시장경보 코드: 00=정상, 01=주의, 02=경고, 03=위험
+    """그날 거래소가 투자위험·투자경고·투자주의로 지정한 종목 → 메인 채팅방.
+
+    자료와 문구는 market_warnings가 만든다(KRX 목록 + 지정 사유, 못 받으면 market_data 경고 코드).
     """
     if not _BRIDGE_OK:
         return
     try:
-        sb = _bridge._get_client()
-
-        # 최근 2개 거래일 (주말/공휴일 무관 — market_data엔 거래일만 존재)
-        dres = sb.table('market_data').select('base_date') \
-                 .order('base_date', desc=True).limit(1).execute()
-        latest = (dres.data or [{}])[0].get('base_date')
-        if not latest:
+        import market_warnings
+        msg = market_warnings.make(_bridge._get_client())
+        if not msg:
+            logging.info("📢 [시장경보] 오늘 지정된 종목 없음")
             return
-        pres = sb.table('market_data').select('base_date') \
-                 .lt('base_date', latest).order('base_date', desc=True).limit(1).execute()
-        prev = (pres.data or [{}])[0].get('base_date')
-
-        # 최신 거래일 경보 종목 (전체시장 — PostgREST 1000행 한도 회피)
-        alerts = fetch_all_pages(
-            sb.table('market_data')
-              .select('stock_code,corp_name,market_warn_code')
-              .eq('base_date', latest)
-              .neq('market_warn_code', '00')
-        )
-        if not alerts:
-            return
-
-        # 직전 거래일 경보 이력 (신규 진입만 알림)
-        prev_warn = set()
-        if prev:
-            prev_rows = fetch_all_pages(
-                sb.table('market_data')
-                  .select('stock_code')
-                  .eq('base_date', prev)
-                  .neq('market_warn_code', '00')
-            )
-            prev_warn = {r['stock_code'] for r in prev_rows}
-
-        # 신규 진입만 필터
-        new_alerts = [a for a in alerts if a['stock_code'] not in prev_warn]
-        if not new_alerts:
-            return
-
-        # 시장 전체 정보 → 메인채팅방 발송 (개인/관리자방 아님)
-        target = DEFAULT_CHAT_ID
-
-        # 그룹별 분류
-        GROUPS = [
-            ('03', '🆘 투자위험 종목 지정',   lambda a: a.get('market_warn_code') == '03'),
-            ('02', '🚨 투자경고 종목 지정',   lambda a: a.get('market_warn_code') == '02'),
-            ('01', '⚠️ 투자주의 종목 지정',   lambda a: a.get('market_warn_code') == '01'),
-        ]
-        # 지정 효력 안내 (거래소 시장경보제도 기준) — 헤더 밑 한 줄로 노출
-        NOTES = {
-            '03': "지정 당일 1일 매매거래정지 · 위탁증거금 100%·신용 금지 · 해제 시 투자경고로 하향",
-            '02': "위탁증거금 100%(현금)·신용/미수 금지 · 추가 급등 시 1일 매매정지 가능 · 최소 10거래일 유지",
-            '01': "당일 1일만 효력 → 다음 거래일 자동 해제 · 매매 제약 없는 주의 환기용",
-        }
-
-        sections = []
-        for code, label, fn in GROUPS:
-            group = [a for a in new_alerts if fn(a)]
-            if not group:
-                continue
-            names = " · ".join(a['corp_name'] for a in group)
-            head = f"<b>{label} ({len(group)})</b>"
-            note = NOTES.get(code)
-            if note:
-                head += f"\n<i>ℹ️ {note}</i>"
-            sections.append(head + "\n" + names)
-
-        if not sections:
-            return
-
-        msg = (
-            f"📢 <b>[거래소 신규 지정 종목] {latest}</b>\n"
-            f"════════════\n\n"
-            + "\n\n".join(sections)
-        )
-        stock_api.send_telegram(target, msg)
-        logging.info(f"📢 [시장경보] 신규 지정 {len(new_alerts)}개 알림 발송")
-
+        ok = _send_logged(DEFAULT_CHAT_ID, "거래소 시장경보", msg)   # 예전엔 기록 없음
+        logging.info(f"📢 [시장경보] 알림 {'발송' if ok else '발송 실패'} ({len(msg)}자)")
     except Exception as e:
-        logging.debug(f"시장경보 체크 오류: {e}")
+        logging.error(f"❌ [시장경보] 알림 오류: {e}")   # 예전엔 debug라 실패해도 보이지 않았다
 
 
 @_job()
@@ -1036,7 +966,7 @@ def job_collect_market_closing():
     # (관심가·목표가 도달 알림 job_watchlist_alert는 10-04 투자노트가 원본 포트폴리오 표로 바뀌며
     #  관심가·목표가 칸이 없어져 껐다 — 화면에서 고칠 수 없는 옛 값으로 메인 채팅방 알림이 나가던 것)
 
-    # 거래소 신규 지정 종목 알림 (장 마감 후 1회)
+    # 거래소 시장경보 지정 종목 알림 (장 마감 후 1회)
     _check_market_warnings()
 
 
