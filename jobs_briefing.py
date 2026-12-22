@@ -4,6 +4,7 @@ jobs_briefing.py — 브리핑·발송·운영 잡
 run_all.py 물리 분할 (2026-07): 점심/마감 브리핑, 리포트, KIND IR, 프로채널,
 주말 랭킹, 일일 운영 요약. 공통 인프라는 job_infra.py.
 """
+import functools
 import html
 import logging
 import datetime
@@ -50,7 +51,7 @@ def job_lunch_briefing():
     _send_logged(DEFAULT_CHAT_ID, "점심 브리핑", msg)   # 본문·성공 여부 기록(예전엔 '시작' 한 줄)
 
     _broadcast_to_industries(
-        stock_api.get_industry_theme_ranking, prices,
+        functools.partial(stock_api.get_industry_theme_ranking, brief=True), prices,
         keyboard=COMMON_BUTTON, label="점심 브리핑"
     )
 
@@ -110,7 +111,7 @@ def job_daily_closing():
 
     # 마감 브리핑은 2개 메시지로 분리 — ①시장 전체 시황 ②관심종목.
     # 지수·시장폭·투자자별 순매수·수급 Top3는 시장 전체 데이터, 섹터 랭킹·유니버스
-    # 랭킹은 관심종목 시총가중/등락률이라 출처 기준으로 갈랐다.
+    # 랭킹은 관심종목 등락률(섹터는 종목마다 같은 비중)이라 출처 기준으로 갈랐다.
     try:
         _investor = stock_api.get_market_investor_summary()
     except Exception as _ie:
@@ -154,7 +155,7 @@ def job_daily_closing():
     _send_logged(DEFAULT_CHAT_ID, "마감 브리핑 ②관심종목", msg2, keyboard=COMMON_BUTTON)
 
     _broadcast_to_industries(
-        stock_api.get_industry_theme_ranking, prices, _flow,
+        functools.partial(stock_api.get_industry_theme_ranking, brief=True), prices, _flow,
         keyboard=COMMON_BUTTON, label="마감 브리핑"
     )
     # 종목 시세 상세는 저녁요약(daily_summary.broadcast, 18:55)에 통합 발송 → 여기선 제거

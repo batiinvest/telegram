@@ -404,6 +404,8 @@ def get_stock_price(code: str) -> Optional[str]:
     if not output: return None
     try:
         price = safe_int(output.get('stck_prpr'))
+        if not price:       # 비상장 · 상장폐지 회사 — KIS가 0으로 답해 '0원 (0.00%) | 시총 0억'이 나갔다(아이파크영창 · 코다코)
+            return None
         rate = safe_float(output.get('prdy_ctrt'))
         cap_100m = safe_int(output.get('hts_avls'))
         cap_str = format_money(cap_100m)
@@ -1253,8 +1255,56 @@ def get_theme_analysis(theme_name: str) -> str:
     msg += "════════════"
     return msg
 
+BRIEF_OVER = 25        # 종목이 이보다 많은 방은 아침·점심·마감 글을 간추린다
+BRIEF_STOCKS = 3       # 간추린 글에서 테마마다 싣는 종목 수
+BRIEF_FLOWS = 5        # 〃 순매수·순매도 종목 수
+
+
+def _limit_tag(stock: dict) -> str:
+    """상한가/하한가 배지 — prdy_vrss_sign(1=상한, 4=하한)이 등락률 임계보다 정확
+    (KIS 부호코드: 1상한·2상승·3보합·4하한·5하락 — 5는 일반 하락이라 배지 없음)"""
+    return {"1": " 상한가", "4": " 하한가"}.get(str(stock.get("sign") or ""), "")
+
+
+def _brief_theme_lines(theme_stats: List[dict], flow_map: dict) -> str:
+    """종목이 많은 방의 테마 글 — 테마마다 두 줄(평균, 많이 움직인 종목)과 맨 아래 수급 한 묶음.
+    종목마다 한두 줄씩 다 적던 때는 반도체방 글이 137줄이었다(2026-12-22 점검)."""
+    from format_utils import fmt_change_pct
+    msg = ""
+    for rank, item in enumerate(theme_stats, 1):
+        stocks, avg = item['stocks'], item['avg']
+        moved = sorted(stocks, key=lambda x: -abs(x['rate']))
+        # 상한가·하한가는 세 종목을 넘어도 다 싣는다
+        picked = [s for i, s in enumerate(moved) if i < BRIEF_STOCKS or _limit_tag(s)]
+        picked.sort(key=lambda x: -x['rate'])
+        names = [f"{s['name']} {get_arrow(s['rate']) or '➖'}{fmt_change_pct(s['rate'])}{_limit_tag(s)}" for s in picked]
+        rest = len(stocks) - len(picked)
+        msg += (f"<b>{rank}. {item['theme']}</b> {get_arrow(avg) or '➖'} {fmt_change_pct(avg)}\n"
+                f"  {' · '.join(names)}{f' · 외 {rest}' if rest else ''}\n\n")
+
+    # 확정 수급 — flow_map은 마감 브리핑에서만 온다(장중엔 미확정). 합쳐서 ±10억이 안 되면 뺀다.
+    flows = {}
+    for item in theme_stats:
+        for s in item['stocks']:
+            fe = flow_map.get(s['code']) if flow_map else None
+            if fe and abs(fe['f'] + fe['i']) >= 10:
+                flows[s['name']] = fe['f'] + fe['i']      # 두 테마에 든 종목도 한 번만
+    ranked = sorted(flows.items(), key=lambda x: -x[1])
+    rows = [("순매수", [x for x in ranked if x[1] > 0][:BRIEF_FLOWS]),
+            ("순매도", [x for x in reversed(ranked) if x[1] < 0][:BRIEF_FLOWS])]
+    if any(r for _, r in rows):
+        msg += "💰 <b>외국인·기관 합산 수급</b>\n"
+        for label, r in rows:
+            if r:
+                msg += f"• {label}: " + " · ".join(f"{n} {v:+,}억" for n, v in r) + "\n"
+        msg += "\n"
+    return msg
+
+
 def get_industry_theme_ranking(industry_name: str, shared_prices: dict = None,
-                               flow_map: dict = None) -> str:
+                               flow_map: dict = None, brief: bool = False) -> str:
+    """산업방 테마 글. brief=True(정해진 시각에 나가는 글)면 종목이 많은 방만 간추린다.
+    '/테마' 명령은 물어본 사람이 있는 글이라 종목을 다 싣는다."""
     _t = _get_industry_targets(industry_name)
     if isinstance(_t, str): return _t
     _, _, _ = _t  # names, codes_map 사용 안 함 — 아래서 INDUSTRY_HIERARCHY 직접 순회
@@ -1302,13 +1352,17 @@ def get_industry_theme_ranking(industry_name: str, shared_prices: dict = None,
         f"════════════\n"
     )
 
+    if brief and len({s['code'] for t in theme_stats for s in t['stocks']}) > BRIEF_OVER:
+        return (msg + _brief_theme_lines(theme_stats, flow_map)
+                + "════════════\n💡 테마마다 많이 움직인 종목만 실었습니다. 전체는 /테마")
+
     from format_utils import fmt_change_pct
     for i, item in enumerate(theme_stats):
         rank = i + 1
         t_name = item['theme']
         avg = item['avg']
         
-        icon = "🔥" if avg >= 1.0 else "🔴" if avg > 0 else "➖" if avg == 0 else "🔵"
+        icon = get_arrow(avg) or "➖"
         msg += f"<b>{rank}. {t_name}</b> {icon} {fmt_change_pct(avg)}\n"
         
         for stock in item['stocks']:
@@ -1316,11 +1370,7 @@ def get_industry_theme_ranking(industry_name: str, shared_prices: dict = None,
             s_rate = stock['rate']
             cap_str = format_money(stock['cap'])
             s_icon = "🔴" if s_rate > 0 else "🔵" if s_rate < 0 else "➖"
-            # 상한가/하한가 배지 — prdy_vrss_sign(1=상한, 4=하한)이 등락률 임계보다 정확
-            # (KIS 부호코드: 1상한·2상승·3보합·4하한·5하락 — 5는 일반 하락이라 배지 없음)
-            _sign = str(stock.get("sign") or "")
-            limit_tag = " 상한가" if _sign == "1" else " 하한가" if _sign == "4" else ""
-            msg += f"  └ {s_name} {s_icon}{fmt_change_pct(s_rate)}{limit_tag} ({cap_str})\n"
+            msg += f"  └ {s_name} {s_icon}{fmt_change_pct(s_rate)}{_limit_tag(stock)} ({cap_str})\n"
             # 확정 수급 — flow_map은 마감 브리핑에서만 전달(장중엔 미확정이라 생략).
             # 외국인·기관 중 한쪽이라도 ±10억 이상일 때만 표시(소액 노이즈 제거).
             _fe = flow_map.get(stock["code"]) if flow_map else None
@@ -1467,7 +1517,7 @@ def _format_top_bottom_msg(stock_data: List[Dict]) -> str:
 
     msg = "🚀 <b>주간 급등 Top 5</b>\n"
     for i, item in enumerate(top_5):
-        msg += f"{i+1}. <b>{item['name']}</b> ({item['r_1w']} |{item['r_1m']} | {item['r_3m']})\n"
+        msg += f"{i+1}. <b>{item['name']}</b> ({item['r_1w']} | {item['r_1m']} | {item['r_3m']})\n"
 
     msg += "\n📉 <b>주간 급락 Top 5</b>\n"
     for i, item in enumerate(bottom_5):
@@ -1497,7 +1547,7 @@ def get_weekly_universe_ranking() -> str:
 
     for i, sec in enumerate(sector_stats):
         avg = sec['avg']
-        icon = "🥇" if i == 0 else "🔥" if avg > 0 else "💧"
+        icon = get_arrow(avg) or "➖"
         rate_str = f"+{avg:.2f}" if avg > 0 else f"{avg:.2f}"
         msg += f"{i+1}. <b>{sec['name']}</b> {icon} {rate_str}%\n"
 
@@ -1527,7 +1577,7 @@ def get_industry_weekly_ranking(industry_name: str) -> str:
 
     for i, t in enumerate(theme_stats):
         avg = t['avg']
-        icon = "🥇" if i == 0 else "🔥" if avg > 0 else "💧"
+        icon = get_arrow(avg) or "➖"
         rate_str = f"+{avg:.2f}" if avg > 0 else f"{avg:.2f}"
         msg += f"{i+1}. <b>{t['name']}</b> {icon} {rate_str}%\n"
 
