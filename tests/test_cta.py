@@ -136,7 +136,8 @@ def test_kr_names_and_save(monkeypatch):
     saved, pruned = [], []
 
     class Table:
-        def upsert(self, row, on_conflict):
+        def upsert(self, row, on_conflict, returning):
+            assert returning == 'minimal'                      # 큰 payload를 되돌려 받지 않는다
             saved.append((row, on_conflict))
             return types.SimpleNamespace(execute=lambda: None)
 

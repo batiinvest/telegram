@@ -116,7 +116,8 @@ def run(market: str, dry: bool = False) -> dict:
     if not dry:
         sb, kind = get_supabase_client(), f'cta_{market}'
         sb.table(TABLE).upsert({'kind': kind, 'base_date': p['asof'], 'payload': p,
-                                'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
+                                'updated_at': datetime.now(timezone.utc).isoformat()},
+                               on_conflict='kind,base_date', returning='minimal').execute()   # 저장한 1.2MB를 되돌려 받지 않게
         prune_snapshot(sb, TABLE, kind, (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat())
     s = [x['s'] for x in p['items']]
     log.info(f"[CTA {label}] {'dry-run ' if dry else ''}{p['asof']} {p['items'][0]['t']} {s[0]:+.1f} · {p['n']}종목 중 0 위 {sum(v > 0 for v in s)}"
