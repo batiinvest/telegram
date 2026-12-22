@@ -1,3 +1,4 @@
+import html
 import requests 
 import datetime
 import time
@@ -32,7 +33,8 @@ ALERT_SURGE_THRESHOLD = 15.0   # 급등 기준 (%)
 ALERT_UP_THRESHOLD    =  5.0   # 강세 기준 (%)
 ALERT_DOWN_THRESHOLD  = -5.0   # 약세 기준 (%)
 
-# 어드민 채팅방 (기본값 — DB에서 덮어씀)
+# 운영 채널 — 여기서 친 명령어를 받아 준다(allowed_configs). 공개 채널이라 관리자에게 가는 글은 보내지 않는다:
+# 제보 승인 요청이 보낸이 이름과 함께 여기 올라갔다(12-23). 관리자 방은 telegram_utils.get_admin_chat_id().
 ADMIN_CHAT_ID = "@batiinvest"
 
 # 신뢰도 낮은 뉴스 출처 — telegram_utils.py 단일 정의에서 로드
@@ -80,7 +82,7 @@ def _load_alert_config():
         logging.info(
             f"✅ [시세봇] 설정 로드 — "
             f"급등:{ALERT_SURGE_THRESHOLD}% 강세:{ALERT_UP_THRESHOLD}% "
-            f"약세:{ALERT_DOWN_THRESHOLD}% 어드민:{ADMIN_CHAT_ID}"
+            f"약세:{ALERT_DOWN_THRESHOLD}% 운영 채널:{ADMIN_CHAT_ID}"
         )
     except Exception as e:
         logging.warning(f"⚠️ [시세봇] 설정 로드 실패 (기본값 사용): {e}")
@@ -266,7 +268,12 @@ class KisMyStockScanner:
             self.listener_session.post(url, json={"chat_id": chat_id, "message_id": message_id})
         except: pass 
 
-    def send_report_approval(self, report_id, reporter, content):
+    def send_report_approval(self, report_id, reporter, content) -> bool:
+        """제보 승인 요청을 관리자 방으로. 못 보냈으면 False — 공개방으로 대신 보내지 않는다."""
+        from telegram_utils import get_admin_chat_id
+        admin = get_admin_chat_id()
+        if not admin:
+            return False
         keyboard = {
             "inline_keyboard": [
                 [
@@ -280,12 +287,20 @@ class KisMyStockScanner:
         }
         msg = (
             f"📩 <b>[새로운 제보 도착]</b>\n"
-            f"👤 보낸이: {reporter}\n"
-            f"📝 내용: {content}\n\n"
+            f"👤 보낸이: {html.escape(reporter, quote=False)}\n"
+            f"📝 내용: {html.escape(content, quote=False)}\n\n"
             f"어디에 등록하시겠습니까?"
         )
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-        self.listener_session.post(url, json={"chat_id": ADMIN_CHAT_ID, "text": msg, "parse_mode": "HTML", "reply_markup": keyboard})
+        try:
+            res = self.listener_session.post(url, json={"chat_id": admin, "text": msg, "parse_mode": "HTML",
+                                                        "reply_markup": keyboard}, timeout=10)
+        except requests.RequestException as e:
+            logging.error(f"❌ [제보] 관리자 방 발송 오류: {mask_secrets(e)}")
+            return False
+        if res.status_code != 200:
+            logging.error(f"❌ [제보] 관리자 방 발송 실패: {res.status_code} {mask_secrets(res.text)[:200]}")
+        return res.status_code == 200
 
     def process_report(self, chat_id, message_id, user_name, text):
         self.delete_message(chat_id, message_id)
@@ -298,7 +313,10 @@ class KisMyStockScanner:
             "content": content,
             "origin_chat": chat_id
         }
-        self.send_report_approval(report_id, user_name, content)
+        if not self.send_report_approval(report_id, user_name, content):
+            # 올린 글은 이미 지웠으니, 전달하지 못했으면 쓴 사람이 알아야 다시 올린다
+            self.pending_reports.pop(report_id, None)
+            stock_api.send_telegram(chat_id, "⚠️ 제보를 전달하지 못했습니다. 잠시 뒤 다시 올려 주세요.")
 
     def process_admin_input(self, chat_id, text):
         if chat_id not in self.input_wait_list: return
@@ -337,9 +355,9 @@ class KisMyStockScanner:
             
         result_msg = ""
         if success:
-            result_msg = f"✅ <b>[{target_tab}]</b> 등록 완료!\n📝 <b>입력값:</b> {text}"
+            result_msg = f"✅ <b>[{target_tab}]</b> 등록 완료!\n📝 <b>입력값:</b> {html.escape(text, quote=False)}"
         else:
-            result_msg = f"❌ 등록 실패 (API 오류)\n입력값: {text}"
+            result_msg = f"❌ 등록 실패 (API 오류)\n입력값: {html.escape(text, quote=False)}"
 
         edit_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/editMessageText"
         self.listener_session.post(edit_url, json={
@@ -1143,7 +1161,7 @@ class KisMyStockScanner:
             payload = {
                 "chat_id": chat_id,
                 "message_id": message_id,
-                "text": f"🗑 제보가 거절(삭제)되었습니다.\n(내용: {report['content']})",
+                "text": f"🗑 제보가 거절(삭제)되었습니다.\n(내용: {html.escape(report['content'], quote=False)})",
                 "parse_mode": "HTML"
             }
             self.listener_session.post(edit_url, json=payload)
@@ -1163,7 +1181,7 @@ class KisMyStockScanner:
         payload = {
             "chat_id": chat_id,
             "message_id": message_id,
-            "text": f"✏️ <b>[{display_tab_name}] 수정 등록 모드</b>\n\n구글 시트에 저장할 내용을 입력해주세요.\n(원문: <code>{report['content']}</code>)",
+            "text": f"✏️ <b>[{display_tab_name}] 수정 등록 모드</b>\n\n구글 시트에 저장할 내용을 입력해주세요.\n(원문: <code>{html.escape(report['content'], quote=False)}</code>)",
             "parse_mode": "HTML"
         }
         self.listener_session.post(edit_url, json=payload)
