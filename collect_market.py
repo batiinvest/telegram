@@ -28,6 +28,7 @@ load_dotenv()
 from db_client import get_supabase_client
 from db_utils import fetch_all_pages as _fetch_all_pages
 from collect_utils import batch_upsert, batch_update_existing
+import market_close
 
 # 기존 managers 활용 + 시세는 kis_client (메시지 계층 stock_api 의존 제거)
 try:
@@ -56,6 +57,8 @@ def collect_market_one(code: str, name: str) -> Optional[dict]:
 
         # get_raw_price는 output 없이 바로 딕셔너리 반환
         output = raw.get("output", raw)
+        # 16시 뒤에 늦게 받았으면 종가 칸은 15:30 분봉의 공식 종가로 — 현재가는 장후 거래를 따라 움직인다
+        output = market_close.late_close(clean_code, output)
 
         mkt_nm = output.get("rprs_mrkt_kor_name", "")
         if "KOSPI" in mkt_nm or "코스피" in mkt_nm:
@@ -138,8 +141,16 @@ def collect_market_one(code: str, name: str) -> Optional[dict]:
 
 
 def calculate_returns(sb, target_codes: list = None, target_date: str = None):
+    """기간별 수익률 일괄 계산·업데이트 — 계산은 compute_returns, 쓰기는 _write_returns."""
+    updates = compute_returns(sb, target_codes, target_date)
+    if updates:
+        updated = _write_returns(sb, updates)
+        log.info(f"[수익률] 완료: {updated}개 종목 업데이트")
+
+
+def compute_returns(sb, target_codes: list = None, target_date: str = None) -> list:
     """
-    DB에 쌓인 market_data 가격으로 기간별 수익률 일괄 계산·업데이트
+    DB에 쌓인 market_data 가격으로 기간별 수익률을 계산해 '고칠 행' 목록으로 돌려준다(쓰지 않는다)
     - 1주(5거래일), 1달(21거래일), 3달(63거래일), 1년(252거래일)
 
     [조회 전략] 종목별 전 이력을 읽지 않고 '필요한 거래일의 행'만 읽는다.
@@ -170,7 +181,7 @@ def calculate_returns(sb, target_codes: list = None, target_date: str = None):
     cal = sorted(cal, reverse=True)
     if not cal:
         log.error("[수익률] 거래일 달력을 만들지 못함 — 중단")
-        return
+        return []
 
     # ── 2) 기준일 ──────────────────────────────────────────────────
     if target_date:
@@ -182,7 +193,7 @@ def calculate_returns(sb, target_codes: list = None, target_date: str = None):
             log.info(f"[수익률] 오늘 데이터 없음 — 최신 거래일 {today_str} 기준으로 계산")
     if today_str not in cal:
         log.error(f"[수익률] 기준일 {today_str}이 거래일 달력에 없음 — 중단")
-        return
+        return []
     base_i = cal.index(today_str)
 
     # ── 3) 대상 종목 ───────────────────────────────────────────────
@@ -197,7 +208,7 @@ def calculate_returns(sb, target_codes: list = None, target_date: str = None):
         codes = {r["code"].split(".")[0] for r in (rows or [])}
     if not codes:
         log.info("[수익률] 대상 종목 없음 — 스킵")
-        return
+        return []
 
     # ── 4) 필요한 날짜만 추린다 ─────────────────────────────────────
     # 기간별 후보 날짜(목표일 + 폴백). 달력을 벗어나면 그 기간은 계산 불가.
@@ -271,10 +282,7 @@ def calculate_returns(sb, target_codes: list = None, target_date: str = None):
         updates.append(row)
     if adjusted:
         log.info(f"[수익률] 액면 변경 보정 {adjusted}건 (과보정 의심 {dropped}건 제외)")
-
-
-    updated = _write_returns(sb, updates)
-    log.info(f"[수익률] 완료: {updated}개 종목 업데이트")
+    return updates
 
 
 def _write_returns(sb, updates: list) -> int:

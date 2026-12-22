@@ -9,7 +9,8 @@ KIS 현재가(inquire-price)는 16시 뒤에도 장후 거래를 따라 계속 �
 공식 종가 = market_data 에서 전 종목이 저장된 날의 값. job_collect_market_closing이 15:45에 시작해 15:54에
 끝낸다(수능일은 16:45 — kr_session). 09:30 · 12:00 수집은 관리종목 300여 개만 오늘 날짜로 먼저 저장하므로 행 수로 가른다(latest_full_day).
 
-장중 감시처럼 지금 값이 필요한 곳(realtime_alert · collect_market)은 kis_client.get_raw_price를 그대로 쓴다.
+장중 감시처럼 지금 값이 필요한 곳(realtime_alert)은 kis_client.get_raw_price를 그대로 쓴다. collect_market은 그 값을
+저장해 '공식 종가'를 만드는 쪽이라, 16시 뒤에 늦게 돌면 late_close로 종가 칸을 바로잡고 저장한다.
 """
 import datetime
 import logging
@@ -144,6 +145,46 @@ def with_close(code: str, out: dict, now: datetime.datetime = None) -> dict:
         if value is not None:
             fixed[kis] = str(value // 100_000_000 if col == 'market_cap' else value)
     return fixed
+
+
+def late_close(code: str, out: dict, now: datetime.datetime = None) -> dict:
+    """장후(16시~)에 받은 KIS 시세의 종가 칸을 그날 마지막 분봉(15:30)의 값, 곧 공식 종가로 바꾼 사본.
+
+    15:45 수집이 밀려 저녁에 돌면(2026-11-26 19:30) 장후 가격이 '종가'로 저장돼 그 뒤 글과 화면이 모두 틀린다.
+    KIS 일봉의 '오늘' 봉도, 20시 전의 거래소 시세표도 같이 움직이지만 15:30 분봉은 그대로다
+    (12-22 21시 30종목 대조: 현재가는 26종목이 종가와 달랐고 분봉은 전부 일치). 분봉을 못 받으면 받은 그대로.
+    고가 · 저가 · 거래량에 섞인 장후 거래는 여기서 못 가른다 — 다음 날 scripts/fix_market_close.py로 맞춘다.
+    """
+    now = now or market_timer.get_now()
+    if not out or _phase(now) != 'after':
+        return out
+    from managers import kis_auth
+    at = '163000' if kr_session.is_late(now.date()) else '153000'
+    try:
+        body = kis_auth.kis_get('FHKST03010200', 'quotations/inquire-time-itemchartprice', {
+            'FID_ETC_CLS_CODE': '', 'FID_COND_MRKT_DIV_CODE': 'J', 'FID_INPUT_ISCD': _code(code),
+            'FID_INPUT_HOUR_1': at, 'FID_PW_DATA_INCU_YN': 'N'}, custtype='P') or {}
+        bar = (body.get('output2') or [{}])[0]
+        if (bar.get('stck_bsop_date'), bar.get('stck_cntg_hour')) != (now.strftime('%Y%m%d'), at):
+            return out
+        price, base = int(bar['stck_prpr']), int(float(out.get('stck_sdpr') or 0))
+        if price <= 0 or base <= 0:
+            return out
+        num = lambda key: float(out.get(key) or 0)
+        change = price - base
+        sign = ('1' if price == num('stck_mxpr') else '2') if change > 0 else \
+               ('4' if price == num('stck_llam') else '5') if change < 0 else '3'
+        fixed = {**out, 'stck_prpr': str(price), 'prdy_vrss': str(change), 'prdy_vrss_sign': sign,
+                 'prdy_ctrt': f'{change / base * 100:.2f}'}
+        if num('lstn_stcn'):
+            fixed['hts_avls'] = str(round(price * num('lstn_stcn') / 1e8))
+        for ratio, per_share in (('per', 'eps'), ('pbr', 'bps')):
+            if num(per_share):
+                fixed[ratio] = f'{price / num(per_share):.2f}'
+        return fixed
+    except Exception as e:
+        log.warning(f"[종가] {code} 마지막 분봉 확인 실패 — 받은 값 그대로 저장합니다: {e}")
+        return out
 
 
 def bar_closes(code: str, bars: list, now: datetime.datetime = None) -> list:
