@@ -11,6 +11,7 @@ import logging
 import datetime
 import threading
 import functools
+import html
 
 import stock_api
 import job_state
@@ -19,7 +20,7 @@ import us_calendar
 from managers import market_timer
 from logger_config import mask_secrets
 from telegram_utils import get_admin_chat_id as _get_admin_chat_id
-from config import DEFAULT_CHAT_ID, INDUSTRY_CHAT_IDS, COMPANY_CHAT_IDS, COMPANY_CODES
+from config import INDUSTRY_CHAT_IDS, COMPANY_CHAT_IDS, COMPANY_CODES
 
 # ✅ Supabase 브릿지 (실패해도 스케줄러 동작에 영향 없음)
 try:
@@ -305,8 +306,13 @@ def _notify_job_failure(fn_name: str, error):
         return
     _FAIL_ALERTED.add(key)
     try:
-        target = _get_admin_chat_id(fallback=DEFAULT_CHAT_ID)
-        stock_api.send_telegram(target, f"❌ <b>[잡 실패] {fn_name}</b>\n{mask_secrets(error)[:300]}")
+        target = _get_admin_chat_id()      # 못 찾으면 보내지 않는다 — 종합방으로 대신 보내지 않음(12-22)
+        if not target:
+            logging.error(f"❌ [잡 실패] {fn_name} — 관리자 방을 찾지 못해 알림 생략")
+            return
+        # 오류 문구의 '<ConnectionTerminated …>' 같은 꺾쇠가 HTML로 읽혀 글이 깨지지 않게 이스케이프
+        reason = html.escape(mask_secrets(error)[:300], quote=False)
+        stock_api.send_telegram(target, f"❌ <b>[잡 실패] {fn_name}</b>\n{reason}")
     except Exception:
         pass
 

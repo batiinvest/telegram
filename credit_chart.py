@@ -144,8 +144,10 @@ def run(force: bool = False, chat_id: str = None) -> bool:
 if __name__ == '__main__':
     from dotenv import load_dotenv
     load_dotenv('/home/kjhofone/.env')
-    to_admin = '--admin' in sys.argv
-    if to_admin:
+    admin = None
+    if '--admin' in sys.argv:              # 시험 발송 — 관리자 방을 못 찾으면 멈춘다(공개방으로 새지 않게)
         from telegram_utils import get_admin_chat_id
-    run(force='--force' in sys.argv,
-        chat_id=get_admin_chat_id(fallback='@batiinvest') if to_admin else None)
+        admin = get_admin_chat_id()
+        if not admin:
+            sys.exit('관리자 방을 찾지 못해 보내지 않습니다')
+    run(force='--force' in sys.argv, chat_id=admin)

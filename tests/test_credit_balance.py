@@ -294,6 +294,7 @@ def ji(monkeypatch):
     for name, mod in (('config', cfg), ('managers', mgr), ('stock_api', sa),
                       ('supabase_bridge', types.ModuleType('supabase_bridge'))):
         monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setenv('ADMIN_CHAT_ID', '-100777')     # DB가 없을 때 쓰는 관리자 방
     monkeypatch.delitem(sys.modules, 'job_infra', raising=False)
     import job_infra
     import job_state
@@ -316,3 +317,4 @@ def test_swallowed_error_with_mark_failed_is_recorded_as_failure(ji):
     res = ji._JOB_RESULTS['job_fake_credit']
     assert res['ok'] is False and 'freesis: ConnectTimeout' in res['error']
     assert ji._sent and '잡 실패' in ji._sent[0][1]
+    assert ji._sent[0][0] == '-100777'                 # 종합방(DEFAULT_CHAT_ID)이 아니라 관리자 방

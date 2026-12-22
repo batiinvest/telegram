@@ -4,6 +4,7 @@ jobs_briefing.py — 브리핑·발송·운영 잡
 run_all.py 물리 분할 (2026-07): 점심/마감 브리핑, 리포트, KIND IR, 프로채널,
 주말 랭킹, 일일 운영 요약. 공통 인프라는 job_infra.py.
 """
+import html
 import logging
 import datetime
 
@@ -292,7 +293,7 @@ def job_daily_ops_summary():
         head += f" / 미실행 {len(missing)}개"
     lines = [head]
     for k, v in fails:
-        lines.append(f"❌ {v['time']} {k}: {v['error']}")
+        lines.append(f"❌ {v['time']} {k}: {html.escape(str(v['error'] or ''), quote=False)}")
     for k, at in missing:
         lines.append(f"🕳 미실행 {k}" + (f" (예정 {at})" if at else ""))
     for k in recov:
@@ -312,8 +313,11 @@ def job_daily_ops_summary():
         lines.append("⏸ 비활성: " + ", ".join(disabled))
     if not fails and not slows and not recov and not missing and not send_fails:
         lines.append("✅ 전 잡 정상")
-    target = _get_admin_chat_id(fallback=DEFAULT_CHAT_ID)
-    stock_api.send_telegram(target, "\n".join(lines))
+    target = _get_admin_chat_id()          # 관리자 방만 — 종합방으로 대신 보내지 않는다(12-22)
+    if target:
+        stock_api.send_telegram(target, "\n".join(lines))
+    else:
+        logging.error("❌ [운영 요약] 관리자 방을 찾지 못해 보내지 않음\n" + "\n".join(lines))
 
 
 @_job("saturday")
