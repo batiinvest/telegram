@@ -23,7 +23,7 @@ from managers import market_timer, HistoryManager, get_session
 import stock_api
 
 from config import (
-    NAVER_KEYS, DEFAULT_CHAT_ID, COMPANY_KEYWORDS,
+    NAVER_KEYS, COMPANY_KEYWORDS,
     COMPANY_CODES, INDUSTRY_CHAT_IDS, COMMON_BUTTON,
     COMPANY_TO_INDUSTRY
 )
@@ -53,6 +53,12 @@ BUNDLE_FLUSH = datetime.timedelta(minutes=60)
 BUNDLE_FILE = "news_bundle_pending.json"   # 재시작해도 모아 둔 기사를 잃지 않게
 BUNDLE_MAX_CHARS = 3500                    # 텔레그램 4,096자(태그 제외 글자 수) 아래로 나눠 보낸다
 _BUNDLE_MARK_RE = re.compile(r'\s*⟪묶음 \d+⟫$')   # 발송 기록 끝 묶음 표시(_route 'bundled')
+
+# 같은 소식 — 언론사마다 제목이 달라 위 두 규칙을 빠져나간 기사를 제목+요약의 낱말로 견준다(same_story).
+# 12-09 한화오션 LNG선 10척 수주 한 건이 20번 가까이 나갔다. 12-08~17 발송분 3,780건을 다시 돌리면 3할 줄고,
+# 표본 확인에서 다른 소식을 같다고 본 것은 100건에 5건쯤. app_config 'news_story_similarity'(0이면 끔).
+STORY_SIM_THRESHOLD = 0.55
+STORY_BODY_GATE = 0.35                     # 제목이 달라도 제목+요약 전체가 이만큼 겹치면 같은 보도자료
 
 _KST = datetime.timezone(datetime.timedelta(hours=9))
 
@@ -118,13 +124,60 @@ def _parse_theme_gate(raw: str) -> Dict[str, List[str]]:
     return out
 
 
+# ── 이름만 같은 다른 회사 ──────────────────────────────────────────────────────
+# 제목에 종목명 글자만 있으면 보내던 탓에, 12-08~17 '태광' 기사 33건 중 28건이 태광산업·태광그룹 이야기였고
+# '에스엠' 6건은 전부 에스엠국일·지앤에스엠 같은 다른 회사였다(2026-12-22 점검).
+# 이름이 더 긴 다른 상장사 이름·앞에 글자가 붙은 말은 자동으로 거르고, 자동으로 못 가르는 것만 여기 적는다:
+# 제목이나 요약에 이 낱말이 있으면 그 종목 뉴스로 보지 않는다. app_config 'news_name_exclude'로 운영 조정.
+NEWS_NAME_EXCLUDE: Dict[str, List[str]] = {
+    '태광':       ['태광산업', '태광그룹', '태광유엔티', '태광파크', '이호진'],
+    '에스엠':     ['에스엠스위밍'],
+    'ISC':        ['인적자원개발', '산업별인적'],
+    '후성':       ['후성유전'],
+    '하이브':     ['하이브리드'],
+    '한국항공우주': ['한국항공우주연구원', '한국항공우주학회'],
+    '현대모비스':  ['농구', 'KBL', '피버스'],
+    '농심':       ['PMGC'],
+}
+_LISTED_NAMES: List[str] = []       # 상장사 이름 전체 — _load_news_filters가 채운다
+
+
+def _load_listed_names(client) -> None:
+    from db_utils import fetch_all_pages
+    rows = fetch_all_pages(client.table('companies').select('id,name'))
+    names = sorted({(r.get('name') or '').strip() for r in rows} - {''})
+    if names:
+        _LISTED_NAMES[:] = names
+
+
+def is_own_news(names: List[str], title: str, desc: str = '') -> bool:
+    """제목 속 종목명(또는 별칭)이 정말 그 종목을 가리키는가. names[0]이 정식 종목명."""
+    text = f'{title} {desc}'
+    if any(w in text for w in NEWS_NAME_EXCLUDE.get(names[0], ())):
+        return False
+    # 지주사(농심홀딩스·오리온홀딩스)는 같은 그룹 이야기라 막지 않는다
+    longer = [x for x in _LISTED_NAMES if names[0] in x and x != names[0] and not x.endswith('홀딩스')]
+    others = [m.span() for x in longer for m in re.finditer(re.escape(x), title)]
+    for nm in names:
+        for m in re.finditer(re.escape(nm), title):
+            if any(s <= m.start() and m.end() <= e for s, e in others):
+                continue                                   # '태웅로직스' 안의 '태웅'
+            pre = re.search(r'[가-힣A-Za-z0-9]*$', title[:m.start()]).group(0)
+            if pre and not re.search(r'(?:vs|및|대|와|과)$', pre, re.I):
+                continue                                   # '웍스피어' 안의 '스피어'
+            if re.match(r'[A-Za-z]', nm[-1]) and re.match(r'[A-Za-z]', title[m.end():m.end() + 1]):
+                continue
+            return True
+    return False
+
+
 def _load_news_filters():
     """
     app_config에서 스팸패턴/실질보도 키워드 로드.
     DB에 없는 기본값은 최초 1회 시드 후 로드.
     """
     global SPAM_PATTERNS, _SPAM_RE, MEANINGFUL_KEYWORDS, LOW_TRUST_SOURCES
-    global DUP_SIM_THRESHOLD, DUP_EVENT_GATE
+    global DUP_SIM_THRESHOLD, DUP_EVENT_GATE, STORY_SIM_THRESHOLD
     if not _BRIDGE_OK:
         return
     _bridge.seed_defaults({
@@ -134,6 +187,8 @@ def _load_news_filters():
         "news_dup_similarity":      str(DUP_SIM_THRESHOLD),
         "news_dup_event_gate":      str(DUP_EVENT_GATE),
         "news_theme_gate":          "\n".join(f"{k}: {','.join(v)}" for k, v in NEWS_THEME_GATE.items()),
+        "news_name_exclude":        "\n".join(f"{k}: {','.join(v)}" for k, v in NEWS_NAME_EXCLUDE.items()),
+        "news_story_similarity":    str(STORY_SIM_THRESHOLD),
     })
     try:
         client = _bridge._get_client()
@@ -142,7 +197,8 @@ def _load_news_filters():
         res = client.table('app_config').select('key,value').in_(
             'key', ['news_spam_patterns', 'news_meaningful_keywords',
                     'news_low_trust_sources', 'news_dup_similarity',
-                    'news_dup_event_gate', 'news_theme_gate']
+                    'news_dup_event_gate', 'news_theme_gate',
+                    'news_name_exclude', 'news_story_similarity']
         ).execute()
         cfg = {r['key']: r['value'] for r in (res.data or [])}
 
@@ -187,6 +243,20 @@ def _load_news_filters():
             NEWS_THEME_GATE.clear()
             NEWS_THEME_GATE.update(_parse_theme_gate(cfg['news_theme_gate']))
             logging.info(f"✅ [뉴스봇] 테마 편입 종목 산업방 게이트 {len(NEWS_THEME_GATE)}종목 DB에서 로드")
+
+        if 'news_name_exclude' in cfg:   # 비워 두면 낱말로는 거르지 않음
+            NEWS_NAME_EXCLUDE.clear()
+            NEWS_NAME_EXCLUDE.update(_parse_theme_gate(cfg['news_name_exclude']))
+            logging.info(f"✅ [뉴스봇] 이름 같은 다른 회사 낱말 {len(NEWS_NAME_EXCLUDE)}종목 DB에서 로드")
+
+        if cfg.get('news_story_similarity'):
+            try:
+                v = float(cfg['news_story_similarity'])
+                if 0 <= v <= 1:
+                    STORY_SIM_THRESHOLD = v
+            except (TypeError, ValueError):
+                pass
+        _load_listed_names(client)
     except Exception as e:
         logging.warning(f"⚠️ [뉴스봇] 필터 키워드 DB 로드 실패 (기본값 사용): {e}")
 
@@ -323,6 +393,73 @@ def jaccard(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
+_JOSA_RE = re.compile(r'(?:으로서|으로써|에서는|에서도|이라는|으로|에서|에게|까지|부터|보다|이라|라며|라고|이며|하는|하고|했다'
+                      r'|한다|하며|해야|된다|됐다|은|는|이|가|을|를|의|에|와|과|도|만|로|서)$')
+_STORY_STOP = frozenset((
+    '특징주 공시 속보 단독 종합 관련 대한 위해 통해 이날 오늘 지난 올해 내년 이번 있다 없다 것으로 기자 한다고 '
+    '밝혔다 따르면 대표 회사 기업 사업 시장 국내 글로벌 주가 장중 종목 뉴스 확대 강화 추진 나선다 나서 가운데 '
+    '따른 대비 기준 서울 경제 코스피 코스닥 상장').split())
+# 제목에 이 말이 새로 나오면 일이 달라진 것 — 앞 기사와 낱말이 겹쳐도 막지 않는다('인수 추진' → '인수 철회')
+_OUTCOMES = {
+    '철회': '철회', '포기': '철회', '무산': '철회', '중단': '중단', '취소': '취소', '해지': '해지', '기각': '기각',
+    '인용': '인용', '승인': '승인', '허가': '승인', '실패': '실패', '부결': '부결', '가결': '가결', '타결': '타결',
+    '결렬': '결렬', '파업': '파업', '정정': '정정', '반박': '부인', '부인': '부인', '해명': '부인', '사임': '사임',
+    '사퇴': '사임', '퇴진': '사임', '선임': '선임', '내정': '선임', '재개': '재개', '정지': '정지', '급락': '급락',
+    '하한가': '급락', '급등': '급등', '상한가': '급등', '압수수색': '수사', '기소': '수사', '구속': '수사',
+    '소송': '소송', '리콜': '리콜', '화재': '사고', '사고': '사고', '유상증자': '유상증자', '무상증자': '무상증자',
+    '전환사채': '사채', '교환사채': '사채', '소각': '소각', '인수': '인수', '합병': '합병', '분할': '분할',
+}
+
+
+def _story_words(text: str, names) -> set:
+    t = html.unescape(text or '').lower()
+    for n in names:
+        t = t.replace(n.lower(), ' ')
+    t = re.sub(r'<[^>]+>|\[[^\]]*\]', ' ', t)
+    out = set()
+    for w in re.findall(r'[0-9]+(?:[.,][0-9]+)*|[a-z]+|[가-힣]+|[一-龥]+', t):
+        if w[0].isdigit():
+            out.add(w.replace(',', ''))
+            continue
+        if len(w) >= 3:
+            w = _JOSA_RE.sub('', w) or w
+        if len(w) >= 2 and w not in _STORY_STOP:
+            out.add(w)
+    return out
+
+
+def _outcomes(text: str) -> set:
+    return {v for k, v in _OUTCOMES.items() if k in (text or '')}
+
+
+def story_of(names, title: str, desc: str = '') -> dict:
+    """same_story가 견줄 재료 — 제목 낱말 / 제목+요약 낱말 / 결과를 말하는 낱말."""
+    tw = _story_words(title, names)
+    return {'t': tw, 'all': tw | _story_words(desc, names),
+            'out_t': _outcomes(title), 'out': _outcomes(f'{title} {desc}')}
+
+
+def _covered(words: set, other: set) -> int:
+    """words 중 other에도 있는 낱말 수 — 조사·활용이 달라도 앞 글자가 같으면 같은 말로 본다."""
+    n = 0
+    for w in words:
+        k = w[:3]
+        if w in other or (not w[0].isdigit() and any(x.startswith(k) for x in other)):
+            n += 1
+    return n
+
+
+def same_story(new: dict, old: dict, extra: float = 0.0) -> bool:
+    """새 기사가 이미 보낸 기사와 같은 소식인가. extra: 문턱을 더 높일 때(대표 기사가 아닌 것과 견줄 때)."""
+    if not STORY_SIM_THRESHOLD or not new['t'] or not old['t'] or new['out_t'] - old['out']:
+        return False
+    if min(len(new['t']), len(old['t'])) >= 3:
+        a, b = _covered(new['t'], old['all']), _covered(old['t'], new['all'])
+        if min(a, b) >= 3 and (a / len(new['t']) + b / len(old['t'])) / 2 >= STORY_SIM_THRESHOLD + extra:
+            return True
+    return jaccard(new['all'], old['all']) >= STORY_BODY_GATE + extra
+
+
 def extract_event_key(company: str, title: str) -> str:
     """
     제목에서 핵심 이벤트 키워드를 추출해 이벤트 키 생성.
@@ -352,6 +489,9 @@ class NaverNewsBot:
         # 시그니처를 함께 보관 — 같은 이벤트 키라도 제목이 최소한 겹칠 때만 중복 처리(순수 키워드 충돌 방지)
         self._event_cache: Dict[str, tuple] = {}
         self._event_cache_ttl = datetime.timedelta(hours=6)  # 같은 이벤트 6시간 내 재발송 방지
+
+        # 같은 소식 판정용 — {종목명: [(발송시각, story_of(), 대표 기사인가)]} 24시간
+        self._story_cache: Dict[str, list] = {}
 
         self._send_retry: Dict[str, int] = {}  # link → 전채널 발송 실패 재시도 횟수
 
@@ -395,8 +535,7 @@ class NaverNewsBot:
         reset_time = datetime.datetime(tomorrow.year, tomorrow.month, tomorrow.day, 0, 5, 0)
         seconds_until_reset = (reset_time - now).total_seconds()
 
-        stock_api.send_telegram(DEFAULT_CHAT_ID,
-            "⛔ <b>[뉴스 봇 일시정지]</b>\nAPI 한도 소진. 내일 0시 5분 재가동.")
+        # 예전엔 종합방(DEFAULT_CHAT_ID)에도 '일시정지'·'재가동'을 올렸다 — 운영 알림은 관리자 방에만
         _alert_admin_once('news_quota',
             f"⛔ <b>[뉴스봇]</b> 네이버 API 한도 전 키 소진 — "
             f"{reset_time.strftime('%m-%d %H:%M')}까지 수집 정지")
@@ -404,7 +543,7 @@ class NaverNewsBot:
             time.sleep(min(600, seconds_until_reset))
             seconds_until_reset -= 600
         self.consecutive_429 = 0
-        stock_api.send_telegram(DEFAULT_CHAT_ID, "🌅 <b>[뉴스 봇 재가동]</b>")
+        logging.info("🌅 [뉴스봇] 네이버 API 한도 초기화 — 재가동")
 
     # ──────────────────────────────────────────
     #  1. 스팸 필터
@@ -489,6 +628,16 @@ class NaverNewsBot:
                 logging.debug(f"🔍 이벤트 중복 ({self._event_cache_ttl}): {event_key}")
                 return True
 
+        # (e) 같은 소식 — 제목+요약 낱말로. 막은 기사도 기억해 두되(표현이 조금씩 옮겨 가는 후속 기사용)
+        #     대표 기사보다 높은 문턱으로 견줘, 꼬리를 물고 다른 소식까지 막는 일을 줄인다
+        slist = [e for e in self._story_cache.get(company, []) if now - e[0] < self._title_cache_ttl]
+        self._story_cache[company] = slist
+        story = story_of([company], title, desc)
+        if any(same_story(story, old, 0.0 if main else 0.15) for _ts, old, main in slist):
+            logging.info(f"🔍 같은 소식이라 건너뜀: {company} - {title}")
+            slist.append((now, story, False))
+            return True
+
         return False
 
     def _persist_news(self, company: str, title: str, desc: str,
@@ -533,6 +682,7 @@ class NaverNewsBot:
         t_hash  = self._title_hash(title)
         sig     = self._sig(norm_t, company)
         self._title_cache.setdefault(company, []).append((t_hash, norm_t, now, sig))
+        self._story_cache.setdefault(company, []).append((now, story_of([company], title, desc), True))
 
         event_key = self._extract_event_key(company, title)
         if event_key:
@@ -691,8 +841,33 @@ class NaverNewsBot:
                 n += 1
             logging.info(f"♻️ [뉴스봇] 중복 캐시 복원: {n}건 "
                          f"({len(self._title_cache)}개 종목)")
+            self._rehydrate_stories(client)
         except Exception as e:
             logging.warning(f"⚠️ [뉴스봇] 캐시 복원 실패 (빈 캐시로 시작): {e}")
+
+    def _rehydrate_stories(self, client):
+        """같은 소식 판정용 캐시 복원 — 요약문까지 있는 daily_news(보낸 기사)에서 최근 24시간."""
+        try:
+            now = datetime.datetime.now()
+            days = [(now - datetime.timedelta(days=d)).strftime('%Y-%m-%d') for d in (1, 0)]
+            n = 0
+            for off in range(0, 10000, 1000):
+                rows = (client.table('daily_news').select('id,corp_name,title,description,created_at')
+                        .in_('base_date', days).order('id').range(off, off + 999).execute()).data or []
+                for r in rows:
+                    try:
+                        ts = _parse_db_ts(r['created_at'])
+                    except Exception:
+                        continue
+                    if now - ts < self._title_cache_ttl and r.get('corp_name') and r.get('title'):
+                        self._story_cache.setdefault(r['corp_name'], []).append(
+                            (ts, story_of([r['corp_name']], r['title'], r.get('description') or ''), True))
+                        n += 1
+                if len(rows) < 1000:
+                    break
+            logging.info(f"♻️ [뉴스봇] 같은 소식 캐시 복원: {n}건")
+        except Exception as e:
+            logging.warning(f"⚠️ [뉴스봇] 같은 소식 캐시 복원 실패 (빈 캐시로 시작): {e}")
 
     # ──────────────────────────────────────────
     #  6. 뉴스 검색
@@ -809,6 +984,11 @@ class NaverNewsBot:
 
                     # ③ 종목명(또는 뉴스 별칭)이 제목에 포함되어야 함
                     if not any(n in title for n in names):
+                        continue
+                    # 이름만 같은 다른 회사 이야기(태광산업·지앤에스엠 …)
+                    if not is_own_news(names, title, desc):
+                        logging.info(f"⏭ 다른 회사 이야기: {company_name} - {title}")
+                        self.history.add(link)
                         continue
 
                     # 중복판정용 제목 — 별칭 표기를 정식 종목명으로 맞춰
