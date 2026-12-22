@@ -114,16 +114,14 @@ _tl = threading.local()
 def _thread_client():
     """스레드 전용 Supabase 클라이언트.
 
-    get_supabase_client()는 싱글톤이라 HTTP/2 연결 하나를 공유한다. 여러 스레드가 동시에
-    쓰면 연결 상태(hpack)가 깨져 ConnectionTerminated(PROTOCOL/COMPRESSION_ERROR)로
-    조회·쓰기가 끊긴다(09-27 백필에서 실측). 병렬 구간은 스레드마다 자기 클라이언트를 쓴다.
+    HTTP/2 연결 하나를 여러 스레드가 쓰면 연결 상태(hpack)가 깨져 조회·쓰기가 끊겨서(09-27 백필에서
+    실측) 병렬 구간은 스레드마다 자기 클라이언트를 쓴다. 12-22부터 공용 클라이언트도 HTTP/1.1이라
+    (db_client '연결 방식') 같이 써도 되지만, 이미 나뉜 구조라 그대로 둔다.
     """
     c = getattr(_tl, 'sb', None)
     if c is None:
         import db_client
-        from supabase import create_client
-        c = _tl.sb = create_client(db_client._resolve(db_client._URL_KEYS),
-                                   db_client._resolve(db_client._KEY_KEYS))
+        c = _tl.sb = db_client.new_client()
     return c
 PEER_LEVELS = (('업종', 'wics_industry'), ('중분류', 'wics_mid'), ('섹터', 'wics_sector'))
 

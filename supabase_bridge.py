@@ -34,7 +34,8 @@ except ImportError:
     pass
 
 try:
-    from supabase import create_client, Client
+    from supabase import Client
+    from db_client import new_client
     _SUPABASE_AVAILABLE = True
 except ImportError:
     logging.warning("⚠️ supabase 패키지가 없습니다. pip install supabase")
@@ -75,7 +76,7 @@ class SupabaseBridge:
             return None
         if not self._client:
             try:
-                self._client = create_client(SB_URL, SB_KEY)
+                self._client = new_client(SB_URL, SB_KEY)
             except Exception as e:
                 logging.error(f"[Bridge] Supabase 연결 실패: {e}")
                 return None
