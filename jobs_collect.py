@@ -1504,6 +1504,21 @@ def job_kr_etf_shares():
         mark_failed(e)
 
 
+@_job(holiday=True)
+def job_sector_theme():
+    """평일 저녁 — 업종 수급 오실레이터, 원본 34개 업종(짝이 되는 ETF 구성종목 합산) → market_snapshot(kind='sector_theme').
+
+    수급 정산(job_flow_empty) 뒤에 돈다(약 1분: KRX 구성종목 33개 + 최근 45일 다시 더하기). 같은 기준일은 덮어쓰고 지난 줄은 20일 남긴다."""
+    try:
+        logging.info("🧩 [업종수급 34] collect_sector_theme 실행 시작")
+        import collect_sector_theme
+        r = collect_sector_theme.run()
+        logging.info(f"=== [업종수급 34] 완료: {r['date']} 업종 {r['n']}개 ===")
+    except Exception as e:
+        logging.error(f"❌ [업종수급 34] 오류: {e}")
+        mark_failed(e)
+
+
 @_job()
 def job_collect_exports():
     """매일 10:10 — 관세청 품목·국가·시군구 월별 수출입(최근 3개월) 저장 (화면 '수출 데이터' 페이지).
@@ -1653,6 +1668,7 @@ _RETRYABLE_JOBS = {
     'job_collect_fear_greed':       job_collect_fear_greed,
     'job_kr_ktb_yields':            job_kr_ktb_yields,
     'job_flow_empty':               job_flow_empty,
+    'job_sector_theme':             job_sector_theme,
     'job_krx_buy':                  job_krx_buy,
     'job_sio':                      job_sio,
     'job_us_index':                 job_us_index,

@@ -53,7 +53,7 @@ from jobs_collect import (
     job_collect_new_high, job_collect_us_etf, job_collect_market,
     job_collect_market_closing, job_short_surge, job_collect_investor_trend,
     job_collect_investor_trend_ranked,
-    job_flow_empty, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us,
+    job_flow_empty, job_sector_theme, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us,
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
     job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
@@ -248,6 +248,7 @@ def run_scheduler():
     schedule.every().day.at("18:35").do(_threaded(job_collect_analyst_opinions))  # 투자의견 (장후)
     schedule.every().day.at("18:40").do(_threaded(job_collect_estimates))  # 종목추정실적 (미래 매출/영업이익 + 상향감지) — KIS 약 9분
     schedule.every().day.at("18:50").do(_threaded(_after(job_flow_empty, (job_krx_buy, "18:42"), (job_collect_estimates, "18:40"), timeout_min=20)))  # 전종목 수급 정산(30일)+빈집 판정 — 25~35분. 당일 매수대금·추정실적(KIS)이 끝난 뒤
+    schedule.every().day.at("19:12").do(_threaded(_after(job_sector_theme, (job_flow_empty, "18:50"))))  # 업종 수급 34개(원본 묶음 = ETF 구성종목) — 수급 정산이 끝난 뒤, 약 1분
     schedule.every().day.at("16:02").do(_threaded(job_sio))  # SIO 과매도·과매수(코스피200·코스닥150·코스피대형주) — 15:45 전 종목 마감 수집(~15:55) 뒤
     schedule.every().day.at("18:46").do(_threaded(job_sio))  # 한 번 더 — 수집값이 고쳐졌으면 반영(upsert)
     schedule.every().day.at("18:42").do(_threaded(job_krx_buy))  # KRX 당일 투자자별 매수대금 → market_data (18:50 컨셉 계산 앞, 약 10초)
