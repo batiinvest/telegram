@@ -95,6 +95,19 @@ def _attach_amend_summary(kv: dict) -> list:
 #  공개 인터페이스
 # ══════════════════════════════════════════════
 
+def _hidden_subject(kv: dict, report_nm: str) -> list:
+    """지주·모회사가 대신 낸 공시인데 이름에 '(자회사의 주요경영사항)'이 없으면 실제 주인공을 첫 줄로.
+    정정 공시에서 그 꼬리가 빠져 '[HDC] 회생절차개시결정'이 HDC 본인 일로 읽혔다(2026-12-11, 실제는
+    자회사 아이파크영창). 원문 표의 '자회사인 | 아이파크영창(주) | 의 주요경영사항신고'에서 이름을 얻는다."""
+    if '자회사' in report_nm or '종속회사' in report_nm:
+        return []
+    for who in ('자회사', '종속회사'):
+        name = (kv.get(f'{who}인') or '').strip()
+        if name and len(name) <= 40:
+            return [f'🏢 대상: {who} {name}']
+    return []
+
+
 def get_disclosure_detail(rcept_no: str, report_nm: str) -> str:
     """
     공시 원문을 파싱하여 핵심 필드 텍스트 반환.
@@ -175,6 +188,7 @@ def get_disclosure_detail(rcept_no: str, report_nm: str) -> str:
                     # 변경내역 ↔ 원공시 내용 블록 구분 — 구분선 앞뒤 빈 줄(가독성)
                     lines.extend(['', '════════════', ''])
                     lines.extend(sub)
+                lines = _hidden_subject(kv, report_nm) + lines
                 PARSER_STATS['amendment'] += 1
                 return '\n'.join(_tidy_lines(lines))
 
@@ -182,7 +196,7 @@ def get_disclosure_detail(rcept_no: str, report_nm: str) -> str:
         if lines:
             PARSER_STATS[fn.__name__] += 1
             log.debug(f'[DART 파서] 카테고리 파서 사용 ({report_nm})')
-            return '\n'.join(_tidy_lines(lines))
+            return '\n'.join(_tidy_lines(_hidden_subject(kv, report_nm) + lines))
 
         # [첨부정정] 경량 요약 — 하위 파서 실패 시 정정표 노이즈 대신 정정대상·내용만
         if report_nm.startswith('[첨부정정]'):

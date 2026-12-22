@@ -866,14 +866,22 @@ _MKT_DECISIONS = (
     ('🚨 결과: 개선기간 부여', r'개선기간을?\S{0,25}?부여(?:하기로|하였|하고자|함)'),
     ('⏳ 결과: 상장폐지 여부 심의 속행', r'심의를속행'),
     ('⚠️ 결과: 상장적격성 실질심사 사유 발생 — 심의대상 여부 결정 예정', r'실질심사사유가(?:추가로)?발생하였'),
-    ('✅ 결과: 상장 유지', r'상장(?:을)?유지(?:하기로)?(?:결정|의결)하였|상장적격성이인정되었'),
+    ('✅ 결과: 상장 유지', r'상장(?:을)?유지(?:를|하기로)?(?:결정|의결)하였|상장적격성이인정되었'),
 )
 
 
+def _mkt_sentences(body: str) -> list:
+    """본문 → 문장. 원문 줄바꿈(_BR)에서도 나눈다 — 예전엔 '…한 바 있습니다.' 다음 줄이 앞 문장에 붙어
+    '과거 문장'으로 함께 버려지는 바람에 '심의한 결과 상장폐지기준에 해당한다고 결정'(일진디스플레이
+    2026-12-09·진원생명과학 10-29)에 결과 줄이 빠졌다."""
+    return [s for s in re.split(rf'{_BR}|(?<=다[.)])\s+|(?<=니다)\s+', body or '') if s.strip()]
+
+
 def _mkt_body_decision(body: str):
-    for s in re.split(r'(?<=다[.)])\s+|(?<=니다)\s+', body or ''):
-        # 과거('…한 바 있')·조건('…하는 경우 …')만 제외 — '…정지된 경우로'·'경우에 해당'은 분류 서술이라 유지
-        if '바 있' in s or re.search(r"경우(?![\"”’']?(?:로|에\s*해당))", s):
+    for s in _mkt_sentences(body):
+        # 과거('…한 바 있')·조건('…하는 경우 …')만 제외 — '…정지된 경우로'·'경우에 해당'·'경우" 사유로'는
+        # 분류 서술이라 유지(불성실공시 벌점 10점: 크라우드웍스·에코글로우 2026-12)
+        if '바 있' in s or re.search(r"경우(?![\"”’']?\s*(?:로|에\s*해당|사유))", s):
             continue
         sf = re.sub(r'\s+', '', s).translate(_MKT_Q)
         for label, pat in _MKT_DECISIONS:
@@ -882,8 +890,48 @@ def _mkt_body_decision(body: str):
     return None
 
 
+_MKT_INJ = r'(?:가처분|효력정지|집행정지)'
+
+
+def _mkt_injunction(t: str, body: str):
+    """효력정지 가처분의 결말 — '취하'/'기각'/'인용'/'항고'/'보류'/'신청', 가처분 얘기가 아니면 None.
+    t: 공백 뺀 제목(공시명 괄호 포함).
+
+    결말 낱말이 '가처분'에 걸릴 때만 인정한다. 예전엔 제목·본문 아무 데나 있는 낱말로 정해서
+    '회생절차 개시신청 기각'(티에스넥스젠 2026-09-14)이 '가처분 기각 — 상장폐지 절차 재개'로,
+    '가처분 신청 취하에 따른 정리매매절차 재개'(범양건영 12-21)가 '절차 보류'로 뒤집혀 나갔다."""
+    if re.search(_MKT_INJ, t):
+        if '항고' in t:
+            return '항고'
+        m = re.search(_MKT_INJ + r'(?:신청|결정|사건|일부|등|의|에대한)*(취하|기각|각하|인용)', t)
+        if m:
+            return '기각' if m.group(1) == '각하' else m.group(1)
+    # 제목에 결말이 없으면 본문의 확정 문장(과거 '…한 바 있'·조건 '…경우'·앞날 '…까지' 제외)
+    outcome = None
+    for s in _mkt_sentences(body):
+        sf = re.sub(r'\s+', '', s).translate(_MKT_Q)
+        if '바있' in sf or re.search(r'(?:취하|기각|각하|인용)(?:되는|될|하는|할)?(?:경우|시까지|때까지)', sf):
+            continue
+        m = re.search(_MKT_INJ + r'[^.]{0,25}?(취하|기각|각하|인용)(?:됨|되었|하였|함|결정|하는결정|한다)', sf)
+        if not m and re.search(_MKT_INJ, t):      # 결정문 '주문' — '1. 채권자의 신청을 모두 기각한다'
+            m = re.search(r'신청을(?:모두|전부|각)?(기각|각하|인용)한다', sf)
+        if m:
+            outcome = '기각' if m.group(1) == '각하' else m.group(1)
+    if outcome:
+        return outcome
+    bf = re.sub(r'\s+', '', body or '').translate(_MKT_Q)
+    if not re.search(_MKT_INJ, t + bf):
+        return None
+    if re.search(r'보류(?!된바있)', t + bf):
+        return '보류'
+    return '신청'
+
+
 def _mkt_verdict(title: str, body: str) -> list:
-    """시장조치 결과 한 줄(+이의신청·정리매매 일정). 판단 불가면 [] — 오라벨보다 무라벨."""
+    """시장조치 결과 한 줄(+이의신청·정리매매 일정). 판단 불가면 [] — 오라벨보다 무라벨.
+
+    제목이 스스로 말하는 결론('대상 제외 결정'·'상장유지 결정'·'미진행'·'취하')을 먼저 읽는다 —
+    낱말('대상'+'결정')만 보면 '대상 제외 결정'이 '대상 결정'으로 뒤집힌다(피델릭스 2026-12-09)."""
     t = re.sub(r'\s+', '', title or '').translate(_MKT_Q)
     b = body or ''
     bf = re.sub(r'\s+', '', b).translate(_MKT_Q)
@@ -892,25 +940,41 @@ def _mkt_verdict(title: str, body: str) -> list:
     dls = f' (~{dl})' if dl else ''
     out = []
     resume = False
+    decided = ' — 이미 상장폐지 결정' if re.search(r'상장폐지(?:가|를|로)?결정', bf) else ''
+    # 무엇에 대한 가처분인가 — 관리종목 지정에 대한 가처분을 '상장폐지 불복'으로 적지 않게(형지엘리트 10-30)
+    about = '상장폐지' if '상장폐지' in t else '관리종목 지정' if '관리종목' in t else ''
+    inj = _mkt_injunction(t, b)
     if '무효확인' in t and ('기각' in t or '각하' in t):
         out.append('🚨 결과: 상장폐지 무효확인 소송 기각 — 상장폐지 절차 재개')
         resume = True
-    elif any(k in tb for k in ('효력정지', '가처분', '집행정지')):
-        # 가처분 신청/인용/기각 구분 필수 — '기각'을 '불복 신청'으로 표기하면 보유자가 상폐 정지로 오해
-        if '기각' in tb or '각하' in tb:
-            resume = '재개' in tb or '정리매매' in tb
-            out.append('🚨 결과: 효력정지 가처분 기각' + (' — 상장폐지 절차 재개' if resume else ''))
-        elif '인용' in tb:
-            out.append('🛡 결과: 효력정지 가처분 인용 — 상장폐지 절차 정지')
-        elif '보류' in tb:
+    elif '대상제외' in t or '대상에서제외' in t:
+        md = re.search(r"['‘’]?(\d{2,4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?\s*부터[^.]{0,40}재개", b)
+        back = f' — {_mkt_date(*md.groups())}부터 거래 재개' if md else ' — 거래 재개' if '재개' in bf else ''
+        out.append('✅ 결과: 상장적격성 실질심사 대상 제외' + back)
+    elif '상장유지' in t and '결정' in t:
+        out.append('✅ 결과: 상장 유지')
+    elif inj:
+        # 가처분 신청/취하/인용/기각 구분 필수 — '기각'을 '불복 신청'으로 표기하면 보유자가 상폐 정지로 오해
+        if inj in ('취하', '기각'):
+            # '절차 재개'는 원문이 재개라고 할 때만 — 예전엔 본문에 '정리매매'만 있어도 붙어서, 절차가
+            # 유예된 회사(골드앤에스 11-24)에 '상장폐지 절차 재개'로 나갔다
+            resume = bool(re.search(r'재개(?!시|여부|되지|하지)', tb))
+            out.append(f'🚨 결과: 효력정지 가처분 {"신청 취하" if inj == "취하" else "기각"}'
+                       + (' — 상장폐지 절차 재개' if resume else ''))
+        elif inj == '인용':
+            out.append('🛡 결과: 효력정지 가처분 인용' + (f' — {about} 절차 정지' if about == '상장폐지' else ''))
+        elif inj == '항고':
+            out.append('🛡 효력정지 가처분 기각에 불복 — 즉시항고')
+        elif inj == '보류':
             out.append('⏸ 결과: 상장폐지 절차(정리매매) 보류 — 가처분 결정 확인 시까지')
         else:
-            out.append('🛡 상장폐지 불복 — 효력정지 가처분 신청')
+            out.append(f'🛡 {about} 불복 — 효력정지 가처분 신청' if about else '🛡 효력정지 가처분 신청')
     elif '우려' in t:
         return []        # 우려·예고는 조건부 경고 — 결과 라벨 없음(제목·본문이 그대로 설명)
-    elif '중단' in t and '실질심사' in t:
-        out.append('⏹ 결과: 상장적격성 실질심사 절차 중단'
-                   + (' — 이미 상장폐지 결정' if '상장폐지결정' in bf else ''))
+    elif ('중단' in t or '미진행' in t) and '실질심사' in t:
+        out.append(f'⏹ 결과: 상장적격성 실질심사 절차 {"중단" if "중단" in t else "미진행"}{decided}')
+    elif '미진행' in t and '개선기간' not in t:
+        return []        # '…절차 미진행'은 제목이 결론 — 본문의 '상장폐지 요건 충족' 같은 말로 라벨을 붙이지 않는다
     elif '조사기간' in t and '연장' in t:
         out.append(f'⏳ 결과: 실질심사 대상 여부 조사기간 연장{dls}')
     elif '개최기한' in t and '연장' in t:

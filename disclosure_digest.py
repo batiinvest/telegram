@@ -62,8 +62,108 @@ def _contract_amount(detail: str) -> str:
     return '금액 비공개(유보)' if '유보' in detail else ''
 
 
-def _base_type(nm: str) -> str:
-    return re.sub(r'\(.*?\)|\[.*?\]', '', nm).strip()
+# ── 공시 이름 → 요약에 쓸 말 ─────────────────────────────────────────────────
+# 공시 이름을 낱말로 뭉뚱그리면 뜻이 뒤집힌다. '실질심사 대상 제외 결정'·'파산신청 기각'·'불성실공시법인
+# 미지정'이 모두 나쁜 소식처럼 나갔다(2026-12-08~21 긴급 63줄 중 20줄). 그래서 이름이 스스로 말하는 내용을
+# 그대로 쓰고, 이름만으론 결론을 모르는 거래소 안내문만 원문 해석의 '결과:' 줄을 가져온다.
+_PAREN = re.compile(r'\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)')
+_PAREN_NOISE = re.compile(r'^(?:자율공시|공정공시|풍문\s*또는\s*보도|담보|(?:자회사|종속회사)의\s*주요\s*경영사항)$')
+# 이름 몸통이 껍데기뿐이라 괄호 안이 실제 내용인 공시
+_WRAPPER = re.compile(r'^(?:기타시장안내|투자유의안내|기타\s?(?:주요)?경영사항|투자판단관련주요경영사항|주요사항보고서)$')
+
+
+def _strip_tag(nm: str) -> str:
+    """앞의 '[기재정정]'·'[첨부정정]' 꼬리표를 뗀 이름."""
+    return re.sub(r'^\s*(?:\[[^\]]*\]\s*)+', '', nm).strip()
+
+
+def _name_parts(nm: str):
+    """공시 이름 → (몸통, [괄호 안 내용], 누구 일인지, 정정 여부).
+    누구 일인지: 지주·모회사가 대신 낸 공시면 '자회사 '/'종속회사 ', 본인 일이면 ''."""
+    s = _strip_tag(nm)
+    m = re.search(r'(자회사|종속회사)의\s*주요\s*경영사항', s)
+    notes = [re.sub(r'\s+', ' ', x).strip() for x in _PAREN.findall(s)]
+    notes = [x for x in notes if x and not _PAREN_NOISE.match(x)]
+    base = re.sub(r'\s+', ' ', _PAREN.sub('', s)).strip()
+    return base, notes, f'{m.group(1)} ' if m else '', '정정]' in nm
+
+
+# 공시 이름(공백 뺀 것)에 들어 있는 말 → 요약에 쓸 말. 위에서부터 먼저 맞는 것을 쓴다
+_URGENT_NAMES = (
+    ('출자법인',                 '출자법인 회생·파산 절차'),
+    ('피보증',                   '보증해 준 회사의 회생·파산 신청'),
+    ('회생절차개시신청기각',       '회생절차 개시신청 기각'),
+    ('회생절차개시신청',           '회생절차 개시신청'),
+    ('회생절차개시결정',           '회생절차 개시결정'),
+    ('회생절차종결신청',           '회생절차 종결신청'),
+    ('회생절차종결결정',           '회생절차 종결결정'),
+    ('회생절차폐지',               '회생절차 폐지결정'),
+    ('파산신청기각',               '파산신청 기각'),
+    ('파산신청',                   '파산신청'),
+    ('불성실공시법인미지정',        '불성실공시법인 미지정'),
+    ('불성실공시법인지정예고',      '불성실공시법인 지정예고'),
+    ('불성실공시법인지정',          '불성실공시법인 지정'),
+    ('배임혐의발생',               '횡령·배임 혐의 발생'),
+    ('배임혐의진행',               '횡령·배임 혐의 진행사항'),
+    ('배임사실확인',               '횡령·배임 사실 확인'),
+    ('공개매수결과',               '공개매수 결과'),
+    ('공개매수에관한의견표명',      '공개매수 의견표명'),
+    ('공개매수',                   '공개매수'),
+    ('실질심사관련주요개선계획',    '실질심사 관련 주요 개선계획'),
+    ('감사보고서',                 '감사의견 비적정'),     # 긴급 등급은 의견이 '적정'이 아닐 때만 붙는다(main.py)
+    ('검토보고서',                 '검토의견 비적정'),
+)
+
+
+def _title_label(nm: str, who: str = None) -> str:
+    """공시 이름이 스스로 말하는 내용 그대로 한 줄."""
+    base, notes, w, amended = _name_parts(nm)
+    who = w if who is None else who
+    tail = ' (정정)' if amended else ''
+    note = ' '.join(notes)
+    flat = re.sub(r'\s+', '', base)
+    if '조회공시요구' in flat:         # '(…파산신청설)' 조회공시를 '파산신청'으로 적지 않게
+        ask = '조회공시 답변' if '답변' in flat else '조회공시 요구'
+        return ask + (f'({", ".join(notes)})' if notes else '') + tail
+    if '이전상장' in note:             # 코넥스 → 코스닥 이전 때 나오는 '상장폐지결정'은 나쁜 소식이 아니다
+        return f'{note}에 따른 상장폐지' + tail
+    wrapped = bool(_WRAPPER.match(base)) and bool(notes)
+    if not wrapped or base == '주요사항보고서':
+        key = re.sub(r'\s+', '', note) if wrapped else flat
+        for k, label in _URGENT_NAMES:
+            if k in key:
+                extra = f'({note})' if note and not wrapped and len(note) <= 20 else ''
+                return f'{who}{label}{extra}{tail}'
+    text = note if wrapped else base + (f'({note})' if note and len(note) <= 30 else '')
+    return f'{who}{text}{tail}'
+
+
+def _risk_name(corp: str, notes) -> str:
+    """'(동양1우선주 관리종목지정 우려 예고)'처럼 우선주 얘기면 회사 이름 대신 그 종목 이름."""
+    note = notes[0] if notes else ''
+    m = re.match(r'([가-힣A-Za-z0-9&]+\s?\d?우선주(?:\(신형\))?)\s', note)
+    if m:
+        return re.sub(r'\s+', '', m.group(1))
+    return f'{corp} 우선주' if note.startswith('우선주') else corp
+
+
+def _risk_reason(text: str) -> str:
+    for k, label in (('시가총액', '시총 미달'), ('주가', '주가 미달'), ('거래량', '거래량 미달')):
+        if k in text:
+            return f'({label})'
+    return ''
+
+
+def _halt_reason(notes) -> str:
+    """거래정지·해제 사유 '(…)' — 이름의 괄호 안을 짧게. 사유가 없으면 ''."""
+    t = notes[0] if notes else ''
+    t = re.sub(r'주식의 병합, 분할.*', '병합·분할', t)
+    t = re.sub(r'\s*주권\s*변경상장.*$', '', t)
+    t = re.sub(r'\s*\((?:무액면주식|사유\s?발생)\)', lambda m: ' 사유 발생' if '사유' in m.group(0) else '', t)
+    t = re.sub(r'상장적격성\s*실질심사\s*대상\s+사유 발생', '실질심사 사유 발생', t)
+    t = re.sub(r'상장적격성\s*', '', t).replace('단일판매공급계약', '공급계약')
+    t = re.sub(r'회생절차(?=[가-힣])', '회생절차 ', t).strip()
+    return f'({t})' if t else ''
 
 
 def _fetch_rows(sb, day: datetime.date = None):
@@ -97,12 +197,14 @@ def _fetch_rows(sb, day: datetime.date = None):
         if not m:
             continue
         lvl, nm, rc = m.group(1), re.sub(r'\s+', ' ', m.group(2)).strip(), m.group(3)
-        # 같은 회사·같은 종류는 한 건만 — 단 공급계약·수주는 건마다 다른 계약이고(코오롱글로벌 10-26
-        # 1,384억·973억 중 하나가 빠졌음), 잠정실적은 별도·연결·자회사 서식을 골라 써야 해서 다 남긴다
+        # 같은 회사가 같은 이름으로 낸 공시는 한 건만(정정도 원공시와 한 건). 괄호 안까지 봐야 한다 — 예전엔
+        # 괄호를 떼고 견줘서 같은 날의 다른 거래소 안내문·주요사항보고서가 한 건으로 합쳐져 사라졌다.
+        # 단 공급계약·수주는 건마다 다른 계약이고(코오롱글로벌 10-26 1,384억·973억 중 하나가 빠졌음),
+        # 잠정실적은 별도·연결·자회사 서식을 골라 써야 해서 다 남긴다
         if '공급계약' in nm or '수주' in nm or '잠정' in nm:
             key = (x.get('target', ''), rc)
         else:
-            key = (x.get('target', ''), _base_type(nm))
+            key = (x.get('target', ''), re.sub(r'\s+', '', _strip_tag(nm)))
         if key in seen:
             continue
         seen.add(key)
@@ -110,55 +212,121 @@ def _fetch_rows(sb, day: datetime.date = None):
     return items
 
 
+def _notice_result(rc: str, nm: str) -> str:
+    """거래소 안내문·가처분 공시의 결론 — 원문 해석(dart_parsers_status._mkt_verdict)이 붙인 '결과: …' 또는
+    '… 불복 — …' 줄. 없으면 ''."""
+    from dart_parser import get_disclosure_detail
+    try:
+        d = get_disclosure_detail(rc, nm) or ''
+    except Exception:
+        return ''
+    m = re.search(r'^\S+ (?:결과: (.+)|(.+ 불복 — .+))$', d, re.M)
+    return (m.group(1) or m.group(2)).strip().replace(' — ', ', ') if m else ''
+
+
+def _whose(rc: str, nm: str) -> str:
+    """정정 공시는 이름에서 '(자회사의 주요경영사항)'이 빠진 채 오기도 한다 — 'HDC 회생절차 개시결정'으로 읽히지
+    않게(2026-12-11, 실제는 자회사) 본문 해석의 '대상: 자회사 …' 줄(dart_parser._hidden_subject)을 본다."""
+    from dart_parser import get_disclosure_detail
+    try:
+        d = get_disclosure_detail(rc, nm) or ''
+    except Exception:
+        return ''
+    m = re.search(r'^🏢 대상: ((?:자회사|종속회사) .+)$', d, re.M)
+    return re.sub(r'\s*(?:\(주\)|㈜|주식회사)\s*', ' ', m.group(1)).strip() + ' ' if m else ''
+
+
 def _render_urgent(urgent):
-    """긴급 공시 — 유형별 버킷."""
+    """긴급 공시 — 한 종목 한 줄이 원칙이고, 사유만 다른 묶음(정리매매·우려·거래정지)은 이름을 나열한다."""
     if not urgent:
         return []
-    from dart_parser import get_disclosure_detail
-    delist, watch, halt, resume, other = [], [], [], [], []
+    notices, others = [], []           # (회사, 내용)
+    g = {k: [] for k in ('정리매매', '상폐우려', '관리우려', '관리추가', '정지', '기간변경', '해제', '일시정지')}
     for lvl, corp, nm, rc in urgent:
-        if '상장적격성' in nm or ('상장폐지' in nm and '안내' in nm):
-            outcome = ''
-            try:
-                d = get_disclosure_detail(rc, nm)
-                for ln in d.split('\n'):
-                    if ln.startswith('🚨 결과:'):
-                        outcome = ln.replace('🚨 결과:', '').strip()
-                        break
-            except Exception:
-                pass
-            delist.append(f"{corp} — {outcome or '상장적격성 실질심사'}")
-        elif '관리종목' in nm:
-            watch.append(corp)
-        elif '거래정지해제' in nm.replace(' ', '') or ('거래정지' in nm and '해제' in nm):
-            resume.append(corp)
-        elif '거래정지' in nm:
-            halt.append(corp)
-        elif '불성실공시' in nm:
-            other.append(f"{corp} — 불성실공시 지정{'예고' if '예고' in nm else ''}")
-        elif '횡령' in nm or '배임' in nm:
-            other.append(f"{corp} — 횡령·배임")
-        elif '공개매수' in nm:
-            other.append(f"{corp} — 공개매수")
-        elif '회생' in nm or '파산' in nm:
-            other.append(f"{corp} — 회생/파산")
+        base, notes, who, amended = _name_parts(nm)
+        flat, note = re.sub(r'\s+', '', base), ' '.join(notes)
+        if '거래정지' in flat:
+            why = _halt_reason(notes)
+            if '정리매매' in note:
+                g['정리매매'].append(corp + ('(재개)' if '재개' in note else ''))
+            elif '정지및정지해제' in flat:
+                kind = '조회공시' if '조회공시' in note else '중요 공시'
+                g['일시정지'].append(f'{corp}({kind})')
+            elif '기간변경' in flat:
+                g['기간변경'].append((corp, why))
+            else:
+                g['해제' if '해제' in flat else '정지'].append((corp, why))
+        elif '우려' in note and ('상장폐지' in note or '관리종목' in note or '관리종목' in flat):
+            name = _risk_name(corp, notes)
+            kind = ('관리추가' if re.search(r'사유\s*추가', note) else
+                    '상폐우려' if '상장폐지' in note else '관리우려')
+            g[kind].append(name + _risk_reason(note))
+        elif flat in ('기타시장안내', '투자유의안내'):
+            res = _notice_result(rc, nm)
+            notices.append((corp, (res + (' (정정)' if amended else '')) if res else _title_label(nm)))
         else:
-            other.append(f"{corp} — {_base_type(nm)[:20]}")
+            if amended and not who and re.search(r'회생|파산|영업정지|횡령|감자', nm):
+                who = _whose(rc, nm)
+            text = ''
+            if '가처분' in note and not re.search(r'신청|취하|기각|각하|인용|항고', note.split('가처분', 1)[1]):
+                text = _notice_result(rc, nm)      # '(상장폐지결정 효력정지 가처분)' — 신청인지 결정인지 원문으로
+            others.append((corp, text or _title_label(nm, who)))
 
-    _dd = lambda xs: list(dict.fromkeys(xs))
-    delist, watch, halt, resume, other = map(_dd, (delist, watch, halt, resume, other))
+    # 같은 날 거래소 안내문이 이미 말한 회사는 거래정지 쪽에서 되풀이하지 않는다
+    # ('대상 제외 — …부터 거래 재개' + '거래정지 해제', '대상 결정' + '거래정지 기간 변경')
+    told = {c for c, _ in notices}
+    back = {c for c, t in notices if '거래 재개' in t}
+    inj = {c for c, t in notices if '가처분' in t}       # 회사 공시(취하·기각)와 거래소 안내문이 같은 날 나온다
+    others = [x for x in others if not (x[0] in inj and '가처분' in x[1])]
+    g['기간변경'] = [x for x in g['기간변경'] if x[0] not in told]
+    g['해제'] = [x for x in g['해제'] if x[0] not in back]
+
     lines = ['🚨 <b>긴급</b>']
-    for d in delist:
-        lines.append(f'• {d}')
-    if watch:
-        lines.append(f'• 관리종목 지정우려 {len(watch)}곳: {"·".join(watch[:8])}')
-    if halt:
-        lines.append(f'• 매매거래정지: {"·".join(halt[:8])}')
-    if resume:
-        lines.append(f'• 거래정지 해제: {"·".join(resume[:8])}')
-    for o in other:
-        lines.append(f'• {o}')
+    lines += [f'• {c} — {t}' for c, t in dict.fromkeys(notices)]
+    for key, head, count in (('정리매매', '정리매매 개시', False), ('상폐우려', '상장폐지 우려', True),
+                             ('관리우려', '관리종목 지정 우려', True), ('관리추가', '관리종목 지정사유 추가 우려', True),
+                             ('정지', '매매거래정지', False), ('기간변경', '거래정지 기간 변경', False),
+                             ('해제', '거래정지 해제', False), ('일시정지', '거래 일시 정지', False)):
+        names = list(dict.fromkeys(''.join(x) if isinstance(x, tuple) else x for x in g[key]))
+        if names:
+            lines.append(f'• {head}{f" {len(names)}곳" if count else ""}: {"·".join(names[:8])}')
+    lines += [f'• {c} — {t}' for c, t in dict.fromkeys(others)]
     return lines
+
+
+# 지배구조·주주환원 — 공시 이름(공백 뺀 것)에 들어 있는 말 → 표시. 위에서부터 먼저 맞는 것.
+# 예전엔 '최대주주변경'·'합병' 낱말만 봐서 담보계약 해제(알멕 12-15)가 '최대주주변경'으로 나갔다.
+_GOV_NAMES = (
+    ('최대주주변경을수반하는주식담보제공계약해제', '최대주주 지분 담보계약 해제'),
+    ('최대주주변경을수반하는주식담보제공계약',     '최대주주 지분 담보계약 체결'),
+    ('최대주주변경을수반하는주식양수도계약해제',   '최대주주 변경 주식양수도 계약 해제'),
+    ('최대주주변경을수반하는주식양수도계약',       '최대주주 변경 주식양수도 계약 체결'),
+    ('최대주주인명목회사',                       '최대주주(명목회사)의 최대주주 변경'),
+    ('최대주주변경',                             '최대주주 변경'),
+    ('합병등종료보고서(합병)',                    '합병 완료'),
+    ('합병등종료보고서(자산양수도)',               '자산양수도 완료'),
+    ('합병등종료보고서',                          '합병 등 완료'),
+    ('효력발생안내',                             '합병 증권신고서 효력 발생'),
+    ('증권신고서(합병)',                          '합병 증권신고서 제출'),
+    ('소규모합병',                               '소규모합병'),
+    ('합병결정',                                 '합병 결정'),
+    ('합병',                                     '합병'),
+    ('물적분할',                                 '물적분할'),
+    ('인적분할',                                 '인적분할'),
+    ('회사분할',                                 '회사분할 결정'),
+    ('주식소각',                                 '주식소각 결정'),
+)
+
+
+def _gov_label(nm: str) -> str:
+    """지배구조·주주환원 칸에 들어갈 공시면 '자회사 주식소각 결정' 같은 표시, 아니면 ''."""
+    flat = re.sub(r'\s+', '', _strip_tag(nm))
+    if '효력발생안내' in flat and '합병' not in flat:
+        return ''
+    for k, label in _GOV_NAMES:
+        if k in flat:
+            return _name_parts(nm)[2] + label
+    return ''
 
 
 def generate(sb=None, day: datetime.date = None) -> str:
@@ -182,7 +350,7 @@ def generate(sb=None, day: datetime.date = None) -> str:
         return ''
 
     urgent = [i for i in items if i[0] == 'urgent']
-    earn, contract, subs, gov = OrderedDict(), [], [], []
+    earn, contract, subs, gov = OrderedDict(), [], [], OrderedDict()
     misc_increase = []
 
     # 잠정실적은 회사마다 한 건 — 연결 > 별도 > 자회사(지주가 낸 자회사 실적). 예전엔 먼저 온 서식을 써서
@@ -221,14 +389,9 @@ def generate(sb=None, day: datetime.date = None) -> str:
                 tail = ' · '.join(x for x in (amt, how) if x)
                 who = f'{corp}(종속회사)' if '종속회사' in nm else corp
                 misc_increase.append(f'{who} 유상증자' + (f' {tail}' if tail else '결정'))
-            elif '정지' not in nm and '정정' not in nm:
-                # 지배구조 이벤트 — '분할'은 회사분할만(주식 병합·분할 거래정지 제외),
-                # 라벨은 매칭 키워드로(주요사항보고서 등 껍데기 제목 방지)
-                for kw in ('합병', '회사분할', '물적분할', '인적분할',
-                           '주식소각', '공개매수', '최대주주변경'):
-                    if kw in nm:
-                        gov.append(f'{corp} {kw}')
-                        break
+            elif lvl != 'urgent' and '정정' not in nm:   # 긴급(공개매수·거래정지)은 위 칸에 이미 있다
+                if label := _gov_label(nm):
+                    gov.setdefault(corp, []).append(label)
         except Exception:
             log.debug(f'[다이제스트] enrich 실패: {corp} {nm}')
 
@@ -293,8 +456,8 @@ def generate(sb=None, day: datetime.date = None) -> str:
 
     if gov:
         lines = ['🔄 <b>지배구조·주주환원</b>']
-        for g in list(dict.fromkeys(gov))[:8]:
-            lines.append(f'• {g}')
+        for corp, labels in list(gov.items())[:8]:       # 회사마다 한 줄
+            lines.append(f'• {corp} {", ".join(dict.fromkeys(labels))}')
         blocks.append('\n'.join(lines))
 
     if n_skip:
