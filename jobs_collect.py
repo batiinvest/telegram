@@ -1292,10 +1292,10 @@ def job_kr_etf_rs():
 
 @_job(holiday=True)
 def job_kr_monthly():
-    """평일 20:50 · 07:50 — 국내 월 리밸런싱 V2.6(WICS 업종지수 26개 Breadth · 코스피 상대강도 · 주간 순위 가점 · 회복 · 역추세 · F&G · 고변동성 제한)
+    """평일 16:55 · 20:50 — 국내 월 리밸런싱 V2.7 B안(업종 ETF 26개 Breadth · 코스피 상대강도 · 주간 순위 가점 · 회복 · 역추세 · F&G · 고변동성 제한)
     → market_snapshot(kind='kr_monthly').
 
-    wiseindex 업종지수(장 마감 뒤 저녁에 그날 값이 올라옴) + 코스피를 2015-12-30부터 받아 원본 백테스트(V2.5 · V2.6)와
+    원본 엑셀과 같은 ETF 26개의 야후 종가 + 코스피(KRX)를 2015-12-30부터 받아 원본 백테스트(V2.6 · V2.7)와
     이번 달 확정 · 다음 달 예상 포지션을 계산한다(약 20초). 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다."""
     try:
         logging.info("📅 [국내월간] collect_kr_monthly 실행 시작")
@@ -1325,6 +1325,34 @@ def job_us_monthly():
     except Exception as e:
         logging.error(f"❌ [미국월간] 오류: {e}")
         mark_failed(e)
+
+
+def _run_cta(market, label):
+    try:
+        logging.info(f"🧲 [CTA {label}] collect_cta 실행 시작")
+        import collect_cta
+        r = collect_cta.run(market)
+        logging.info(f"=== [CTA {label}] 완료: {r['date']} {r['n']}종목 ===")
+    except Exception as e:
+        logging.error(f"❌ [CTA {label}] 오류: {e}")
+        mark_failed(e)
+
+
+@_job(holiday=True)
+def job_cta_kr():
+    """평일 17:00 · 20:55 — CTA(추세추종) 포지션 추정 점수, 국장(코스피 + 업종 ETF 26개) → market_snapshot(kind='cta_kr').
+
+    국내 월 리밸런싱과 같은 종가를 받아 계산한다(약 20초). 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다."""
+    _run_cta('kr', '국장')
+
+
+@_job(us_holiday=True)
+def job_cta_us():
+    """매일 07:25 · 08:35 — CTA(추세추종) 포지션 추정 점수, 미장(SPY · QQQ · 업종 ETF 57개) → market_snapshot(kind='cta_us').
+
+    52주 전략과 같은 수정 종가를 받아 계산한다(약 20초). 한국 휴장일에도 돈다. 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다.
+    미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다."""
+    _run_cta('us', '미장')
 
 
 @_job()
@@ -1708,6 +1736,8 @@ _RETRYABLE_JOBS = {
     'job_kr_monthly':               job_kr_monthly,
     'job_us_monthly':               job_us_monthly,
     'job_us_inverse':               job_us_inverse,
+    'job_cta_kr':                   job_cta_kr,
+    'job_cta_us':                   job_cta_us,
     'job_market_summary':           job_market_summary,
     'job_collect_us_etf':           job_collect_us_etf,
     'job_collect_analyst_opinions': job_collect_analyst_opinions,

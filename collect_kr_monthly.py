@@ -1,5 +1,5 @@
 """
-collect_kr_monthly.py — 국내 월 리밸런싱 V2.7 B안 (업종지수 Breadth · 코스피 상대강도 · 주간 순위 가점 · 52주 고점 근접도 ·
+collect_kr_monthly.py — 국내 월 리밸런싱 V2.7 B안 (업종 ETF Breadth · 코스피 상대강도 · 주간 순위 가점 · 52주 고점 근접도 ·
 회복 · 역추세 · 가격 기반 F&G · 적응형 고변동성 제한) → market_snapshot(kind='kr_monthly')
 
 [원본] 태린이아빠 Market Dashboard '한국 월단위 리밸런싱 투자전략'(공개 소스 app.py KR_MONTHLY_REBALANCE_SRC, V2.7 B안 · v11.85 12-12판)
@@ -21,18 +21,20 @@ collect_kr_monthly.py — 국내 월 리밸런싱 V2.7 B안 (업종지수 Breadt
   · 백테스트: 월말 종가 신호 → 다음 거래일 적용, 편도 거래비용 0.1%, 비중은 매일 가격대로 움직임.
       원본처럼 V2.6(기존) · V2.7 B안(최종) · 코스피를 두 전략 중 늦게 시작한 날부터 비교(시작 전날 = 기준).
   · '이번 달 확정' = 직전 월말 신호, '다음 달 예상' = 최신 거래일을 월말로 친 신호(아직 적용 전).
-[자료] WICS 업종지수 26개(wiseindex.com DataCenter, WI100 ~ WI800) + 코스피(야후 ^KS11, 빈 날은 KRX 지수).
-  원본 엑셀(DataGuide 'Time Series (Sector)', 2015-12-30 ~)과 같은 지수 — 사용자 보유 원본 엑셀(2026-09-28까지)과 대조:
-  거래일 2,633일 모두 같고 값은 0.01 이내(31칸만 0.1% 안쪽 차이). 자료 시작도 원본과 같은 2015-12-30.
-  ※ 원본 사이트의 최신판은 업종지수 대신 HTS로 받은 업종 ETF 26개 종가를 쓴다(목록 비공개, 화면엔 13개만 보임) —
-     여기서는 원본 엑셀과 같은 업종지수판을 쓴다. 코스피만으로 정해지는 값(F&G · 낙폭 · 200일선 · 6개월 모멘텀)은 원본 화면과 대조.
-[돌리는 때] 매일 저녁 · 다음 날 아침 — wiseindex는 장 마감 뒤 저녁에 그날 값을 올린다. 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다.
+[자료] 업종 ETF 26개 + 코스피의 일별 종가 — 원본 사이트가 올리는 엑셀 '국장데이터(HTS)'와 같은 목록 · 같은 값(분배금 반영 전), 2015-12-30부터.
+  · 목록 · 순서는 원본 엑셀(2026-12-22판) 그대로. KODEX K콘텐츠 · 신재생에너지액티브는 원본이 2025-07-23부터만 담고 있어 여기서도 그날부터 쓴다
+    (상장일부터 넣으면 V2.7 누적이 9.33배 → 7.31배로 달라진다).
+  · ETF = 야후 종가. 야후에 없는 옛날 46일은 kr_monthly_fill(KRX 공식 종가)로, 그 뒤 빈 날은 그때 KRX에서 채운다. 코스피 = KRX 공식 종가.
+  · 대조(2026-12-22): 원본 엑셀을 넣으면(--excel) 원본 화면의 성과표 · 연도별 수익률 · 신호와 모두 같다. 자동으로 받은 시세로도 성과표 · 연도별 ·
+    Breadth · 순위 · 비중이 같고, F&G 오실레이터 · 60일 변동성의 소수점만 다르다 — 원본 엑셀의 코스피 사흘(2026-10-26 · 10-28 · 12-17)이
+    공식 종가와 달라서다(10-28 엑셀 6032.28 ↔ 공식 6012.44). 틀린 값은 따라 하지 않는다.
+  · 2026-12-21까지는 ETF 목록을 몰라 WICS 업종지수 26개(wiseindex)로 계산했다 — 옛 판은 git 기록에.
+[돌리는 때] 평일 16:55(장 마감 뒤) · 20:50(야후 값이 늦게 굳은 날). 15:45 전에는 오늘 봉을 버린다. 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다.
 """
 import argparse
 import json
 import logging
 import math
-import time
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 
@@ -46,12 +48,16 @@ KIND = 'kr_monthly'
 KEEP_DAYS = 10
 DATA_START = '2015-12-30'      # 원본 엑셀 시작일
 BENCH = '코스피'
-SECTORS = [('WI100', '에너지'), ('WI110', '화학'), ('WI200', '비철,목재등'), ('WI210', '철강'), ('WI220', '건설,건축관련'), ('WI230', '기계'),
-           ('WI240', '조선'), ('WI250', '상사,자본재'), ('WI260', '운송'), ('WI300', '자동차'), ('WI310', '화장품,의류,완구'),
-           ('WI320', '호텔,레저서비스'), ('WI330', '미디어,교육'), ('WI340', '소매(유통)'), ('WI400', '필수소비재'), ('WI410', '건강관리'),
-           ('WI500', '은행'), ('WI510', '증권'), ('WI520', '보험'), ('WI600', '소프트웨어'), ('WI610', 'IT하드웨어'), ('WI620', '반도체'),
-           ('WI630', 'IT가전'), ('WI640', '디스플레이'), ('WI700', '통신서비스'), ('WI800', '유틸리티')]
-WISE_URL = 'https://www.wiseindex.com/DataCenter/GridData'
+# 원본 엑셀 '데이터' 시트의 열 순서 그대로 — (종목코드, 이름)
+SECTORS = [('117460', 'KODEX 에너지화학'), ('139250', 'TIGER 200 에너지화학'), ('160580', 'TIGER 구리실물'), ('117680', 'KODEX 철강'),
+           ('117700', 'KODEX 건설'), ('102960', 'KODEX 기계장비'), ('139230', 'TIGER 200 중공업'), ('307520', 'TIGER 지주회사'),
+           ('140710', 'KODEX 운송'), ('091180', 'KODEX 자동차'), ('228790', 'TIGER 화장품'), ('228800', 'TIGER 여행레저'),
+           ('228810', 'TIGER 미디어컨텐츠'), ('139290', 'TIGER 200 경기소비재'), ('139280', 'TIGER 경기방어'), ('143860', 'TIGER 헬스케어'),
+           ('091170', 'KODEX 은행'), ('102970', 'KODEX 증권'), ('140700', 'KODEX 보험'), ('157490', 'TIGER 소프트웨어'),
+           ('449450', 'PLUS K방산'), ('091160', 'KODEX 반도체'), ('305720', 'KODEX 2차전지산업'), ('445290', 'KODEX 로봇액티브'),
+           ('266360', 'KODEX K콘텐츠'), ('385510', 'KODEX 신재생에너지액티브')]
+# 원본 엑셀이 이날부터만 담은 ETF — 앞 기간을 넣으면 원본과 백테스트가 달라진다
+SINCE = {'KODEX K콘텐츠': '2025-07-23', 'KODEX 신재생에너지액티브': '2025-07-23'}
 
 # ── 원본 0. 설정 (V2.7 B안) ──────────────────────────────────────────────
 VERSION = 'V2.7'
@@ -127,75 +133,58 @@ def _num(v, nd=4):
 
 # ── 자료 ─────────────────────────────────────────────────────────────────
 
-def fetch_sectors(start=DATA_START, end=None, per=500):
-    """wiseindex 업종지수 26개 일별 종가 → DataFrame(날짜 × 업종 이름). 한 번에 13개씩 · 500줄씩(1,000줄 넘으면 오류 페이지로 넘어감)."""
-    import pandas as pd
-    import requests
-
-    end = end or (datetime.now(timezone.utc) + timedelta(hours=9)).date().isoformat()
-    frames = []
-    for i in range(0, len(SECTORS), 13):
-        group = SECTORS[i:i + 13]
-        codes = [c for c, _ in group]
-        rows, page = [], 1
-        while True:
-            for attempt in range(3):
-                try:
-                    r = requests.get(WISE_URL, params={'currentPage': page, 'endDT': end, 'fromDT': start, 'index_ids': ','.join(codes),
-                                                       'isEnd': 1, 'itemType': 1, 'perPage': per, 'term': 1},
-                                     headers={'User-Agent': 'Mozilla/5.0'}, timeout=30, allow_redirects=False)
-                    if r.status_code != 200:
-                        raise RuntimeError(f'wiseindex 응답 {r.status_code}')
-                    part = r.json()
-                    break
-                except Exception:
-                    if attempt == 2:
-                        raise
-                    time.sleep(3)
-            rows += part
-            total = part[0]['TOT_ROW'] if part else 0
-            if not part or page * per >= total:
-                break
-            page += 1
-            time.sleep(0.3)
-        data = {}
-        for x in rows:
-            d = (datetime.fromtimestamp(int(x['TRD_DT'][6:-2]) / 1000, timezone.utc) + timedelta(hours=9)).date()
-            data[pd.Timestamp(d)] = [x.get(f'IDX{k + 1}_VAL1') for k in range(len(codes))]
-        frames.append(pd.DataFrame.from_dict(data, orient='index', columns=[n for _, n in group]))
-    df = pd.concat(frames, axis=1).sort_index()
-    return df.apply(pd.to_numeric, errors='coerce')
-
-
 def fetch_prices(start=DATA_START, now_utc=None):
-    """업종지수 26개 + 코스피 → DataFrame(날짜 × [업종 26 … , '코스피']). 코스피는 야후, 빈 날은 KRX 지수(_krx_bench)."""
+    """업종 ETF 26개 + 코스피의 일별 종가 → DataFrame(날짜 × [ETF 26 …, '코스피']). 원본 엑셀과 같은 분배금 반영 전 종가."""
     import pandas as pd
     import yfinance as yf
-    from collect_kr_etf_rs import _krx_bench
+    import kr_monthly_fill as fill
+    from collect_kr_etf_rs import _krx_bench, _krx_fill
 
-    sec = fetch_sectors(start)
-    if sec.empty:
-        raise RuntimeError('wiseindex 업종지수를 받지 못했습니다')
-    k = yf.download('^KS11', start=(pd.Timestamp(start) - pd.Timedelta(days=10)).date().isoformat(), auto_adjust=False,
-                    progress=False, threads=False)
-    if k is None or k.empty:
-        raise RuntimeError('야후 코스피를 받지 못했습니다')
-    close = k['Close']
-    close = close.iloc[:, 0] if hasattr(close, 'columns') else close
-    close.index = pd.DatetimeIndex(close.index).tz_localize(None).normalize()
-    px = sec.copy()
-    px[BENCH] = close.reindex(px.index)
+    code = {n: c for c, n in SECTORS}
+    cols = {f'{c}.KS': n for n, c in code.items()} | {'^KS11': BENCH}
+    raw = yf.download(list(cols), start=start, auto_adjust=False, actions=True, progress=False, threads=False, group_by='column')
+    if raw is None or raw.empty:
+        raise RuntimeError('야후 일봉을 받지 못했습니다')
+    raw.index = pd.DatetimeIndex(raw.index).tz_localize(None).normalize()
+    raw = raw.sort_index().rename(columns=cols)
+    px = raw['Close'].reindex(columns=list(cols.values()))
+    lost = [n for n in px.columns if px[n].notna().sum() < MA_DAYS]
+    if lost:                                                   # 한 종목이라도 빠지면 Breadth가 조용히 틀어진다 — 다음 실행에 맡긴다
+        raise RuntimeError(f"야후 시세를 받지 못한 종목: {', '.join(lost)}")
     kst = (now_utc or datetime.now(timezone.utc)) + timedelta(hours=9)
-    px, nb = _krx_bench(px, kst)
-    if nb:
-        log.info(f'[국내월간] 야후에 없는 코스피 {nb}일을 KRX 지수로 채움')
-    # 업종지수가 있는 날만 — 업종이 빈 줄이 끼면 120일선이 120일 동안 비어 버린다(코스피만 있는 오늘 줄 등)
-    px = px.loc[px.index.isin(sec.index)]
-    return px[px.index >= pd.Timestamp(start)]
+    if px.index[-1].date() == kst.date() and (kst.hour, kst.minute) < (15, 45):
+        px = px.iloc[:-1]                                      # 장중 봉은 버린다
+
+    # ① 야후에 없거나 틀린 옛날 칸 → KRX 공식 종가표. 그 뒤에 분할했으면 표 값도 같은 비율로(야후 종가는 분할을 반영해 온다)
+    asof = pd.Timestamp(fill.ASOF)
+    t = pd.DataFrame.from_dict({pd.Timestamp(d): v for d, v in fill.rows() if d >= start}, orient='index').rename(columns=dict(SECTORS))
+    for n in t.columns:
+        sp = raw['Stock Splits'][n]
+        t[n] /= sp[(sp.index > asof) & (sp > 0)].prod()
+    px = t.combine_first(px)
+    for n, since in SINCE.items():
+        px.loc[px.index < pd.Timestamp(since), n] = float('nan')
+
+    # ② 그 뒤 코스피는 KRX 공식 종가 — 야후는 드물게 거래일을 통째로 빠뜨리거나(2022-01-03) 값이 틀린다(2021-05-06 3160.43 ↔ 공식 3178.74)
+    yahoo = px[BENCH].copy()
+    px.loc[px.index > asof, BENCH] = float('nan')
+    try:
+        px, _ = _krx_bench(px, kst)
+    except Exception as e:
+        log.warning(f'[국내월간] KRX 코스피 조회 실패 — 야후 값으로 계산: {e}')
+    px[BENCH] = px[BENCH].fillna(yahoo)                        # KRX가 아직 안 올린 날
+    px = px[px[BENCH].notna()].copy()
+
+    # ③ ETF 빈 칸 → KRX 그날 종가
+    filled = _krx_fill(px, code)
+    if filled:
+        log.info(f'[국내월간] 야후 빈 칸 {filled}개를 KRX 종가로 채움')
+    px = px[px[list(code)].notna().mean(axis=1) >= 0.5]        # ETF 값이 아직 없는 날(코스피만 있는 오늘 줄)은 뺀다
+    return px.loc[px.index >= pd.Timestamp(start), [*code, BENCH]].round(2)
 
 
 def load_excel(path):
-    """원본 엑셀(A열 날짜 / B열 코스피 / C열 이후 업종지수, '데이터' 시트) — 대조 시험용."""
+    """원본 엑셀 '국장데이터(HTS).xlsx'(A열 날짜 / B열 코스피 / C열 이후 ETF 종가, '데이터' 시트) — 대조 시험용."""
     import pandas as pd
 
     book = pd.ExcelFile(path)
@@ -741,7 +730,7 @@ def compute(df) -> dict:
     gd_vol = kospi_vol60_annual.reindex(gdates)
     return {
         'asof': last.date().isoformat(), 'start': dates[0].date().isoformat(), 'n': len(sector_cols), 'version': VERSION,
-        'sectors': [{'c': c, 'n': n} for c, n in SECTORS if n in sector_cols], 'src': 'wiseindex',
+        'sectors': [{'c': c, 'n': n} for c, n in SECTORS if n in sector_cols], 'src': 'etf',
         'confirmed': sig(confirmed), 'preview': sig(preview),
         'final': FINAL, 'base': STRATS[0][0],
         'signals': [sig(r) for r in rows_f[-RECENT_SIGNALS:]],
@@ -788,7 +777,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry', action='store_true', help='쓰지 않고 계산만')
     ap.add_argument('--dump', help='계산 결과를 이 경로에 JSON으로 저장')
-    ap.add_argument('--excel', help='원본 엑셀(날짜·코스피·업종지수)로 계산 — 대조 시험용')
+    ap.add_argument('--excel', help='원본 엑셀(날짜·코스피·ETF 종가)로 계산 — 대조 시험용')
     a = ap.parse_args()
     r = run(dry=a.dry or bool(a.excel), excel=a.excel)
     if a.dump and r.get('payload'):
