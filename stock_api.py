@@ -120,6 +120,21 @@ def _get_targets_by_group(group_name: str) -> List[str]:
 
 # KIS 호출·시세 캐시 — kis_client.py 로 물리 분할 (2026-07). 기존 참조 유지용 재수출.
 from kis_client import _call_kis_api, get_raw_price   # noqa: E402
+import market_close                                    # noqa: E402
+
+
+def _message_price(code: str) -> Optional[Dict[str, Any]]:
+    """글에 적는 시세 — 정규장 밖이면 공식 종가로 맞춘다(market_close).
+    지금 값이 필요한 장중 감시(realtime_alert)는 get_raw_price를 그대로 쓴다."""
+    return market_close.with_close(code, get_raw_price(code))
+
+
+def _price_time(prices: dict, intraday: str = '') -> str:
+    """시세 묶음 머리의 기준 문구 — '12/22 종가 기준' · 종가가 아니면 '12:00 기준'(장중이면 intraday를 덧붙임)."""
+    from managers import market_timer
+    if closed := market_close.basis(prices):
+        return f"{closed} 기준"
+    return f"{datetime.now():%H:%M}{intraday if market_timer.is_market_open() else ''} 기준"
 
 # ==========================================
 # ⚡ [Refactor] 배치 작업 공통 실행기 (중복 제거 핵심)
@@ -365,7 +380,7 @@ def get_returns(code: str) -> Dict[str, Any]:
         if not output: return result
         
         if len(output) >= 2: result["prev_vol"] = int(output[1]['acml_vol'])
-        prices = [int(x['stck_clpr']) for x in output]
+        prices = market_close.bar_closes(code, output)
         
         def calc_ret(days_idx):
             if len(prices) > days_idx:
@@ -385,7 +400,7 @@ def get_returns(code: str) -> Dict[str, Any]:
         return {}
 
 def get_stock_price(code: str) -> Optional[str]:
-    output = get_raw_price(code)
+    output = _message_price(code)
     if not output: return None
     try:
         price = safe_int(output.get('stck_prpr'))
@@ -393,7 +408,8 @@ def get_stock_price(code: str) -> Optional[str]:
         cap_100m = safe_int(output.get('hts_avls'))
         cap_str = format_money(cap_100m)
         arrow = get_arrow(rate)
-        return f"{price:,}원 ({arrow}{rate:.2f}%) | 시총 {cap_str}"
+        tag = market_close.tag(output)     # 장이 끝난 뒤엔 '종가 178,900원', 다음 날 아침 · 주말엔 '12/22 종가 …'
+        return f"{tag + ' ' if tag else ''}{price:,}원 ({arrow}{rate:.2f}%) | 시총 {cap_str}"
     except: return None
 
 def get_investor_trend_cumulative(code: str, name: str) -> Optional[str]:
@@ -460,7 +476,7 @@ def get_financial_summary(code: str) -> str:
         return "(데이터 처리 오류)"
 
 def get_stock_fundamental(code: str, name: str) -> Optional[str]:
-    output = get_raw_price(code)
+    output = _message_price(code)
     if not output: return None
     try:
         per = safe_float(output.get('per'))
@@ -484,7 +500,7 @@ def get_stock_fundamental(code: str, name: str) -> Optional[str]:
         return None
 
 def get_stock_detail(code: str, name: str = None, flow_map: dict = None) -> Optional[str]:
-    output = get_raw_price(code)
+    output = _message_price(code)
     if not output: return None
     returns = get_returns(code)
 
@@ -526,7 +542,7 @@ def get_stock_detail(code: str, name: str = None, flow_map: dict = None) -> Opti
             f"════════════\n"
             f"<b>시총:</b> {cap_str}\n"
             f"<b>주식수:</b> {total_shares:,}주\n" 
-            f"<b>현재가:</b> {price:,}<b>원</b> ({arrow}{rate:.2f}%){limit_tag}\n"
+            f"<b>{market_close.tag(output) or '현재가'}:</b> {price:,}<b>원</b> ({arrow}{rate:.2f}%){limit_tag}\n"
             f"<b>거래량:</b> {vol:,}주 (전일比 {vol_ratio:.0f}%)\n"
             f"<b>거래대금:</b> {val // 100000000:,}억\n"
             f"<b>당일 고가/저가:</b> {high:,} / {low:,}\n"
@@ -620,7 +636,7 @@ def get_stock_chart(code: str, name: str = None) -> Optional[str]:
         if not output or len(output) < 2:
             return f"📉 <b>[{name or code}] 차트 데이터 부족</b>\n신규 상장 등으로 기술적 분석을 위한 데이터가 부족합니다."
 
-        prices = [int(x['stck_clpr']) for x in output]
+        prices = market_close.bar_closes(code, output)
         vols   = [int(x['acml_vol'])  for x in output]
 
         curr_price = prices[0]
@@ -857,7 +873,7 @@ def get_sector_funds(industry_name: str) -> str:
         code = COMPANY_CODES[name]
         
         # 1. 시세 조회
-        p_data = get_raw_price(code)
+        p_data = _message_price(code)
         if not p_data: return None
         curr_price = safe_int(p_data.get('stck_prpr'))
         
@@ -921,6 +937,7 @@ def get_sector_funds(industry_name: str) -> str:
 def fetch_prices_batch(codes: List[str], max_workers=BATCH_WORKERS) -> Dict[str, Dict]:
     """
     [Refactored] 전역 실행 관리자를 사용하여 스레드 생성 오버헤드 제거
+    정규장 밖이면 공식 종가로 맞춰 돌려준다 — 전광판 · 랭킹 · 테마가 모두 이 값을 쓴다.
     """
     results = {}
     unique_codes = list(set(filter(None, codes)))
@@ -948,7 +965,7 @@ def fetch_prices_batch(codes: List[str], max_workers=BATCH_WORKERS) -> Dict[str,
         
         time.sleep(0.1)
         
-    return results
+    return {code: market_close.with_close(code, out) for code, out in results.items()}
 
 def get_universe_price_map() -> dict:
     """관리 종목 전체 시세 1회 배치 조회 — 브리핑에서 전광판·유니버스·테마가 공유 (KIS 중복 호출 제거)."""
@@ -1017,15 +1034,14 @@ def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
             f"{fmt_idx(kosdaq, '코스닥')}\n"
         )
 
-    from managers import market_timer
-    time_str = "장중 추정" if market_timer.is_market_open() else "마감 확정"
     _breadth = f"{breadth}\n" if breadth else ""
-    _head = (f"🔭 <b>[바티인베스트 시장 전광판]</b>\n"
-             f"({datetime.now().strftime('%H:%M')} {time_str} 기준)\n"
-             f"════════════\n")
+    _title = "🔭 <b>[바티인베스트 시장 전광판]</b>\n"
+
+    def _head(prices):
+        return f"({_price_time(prices, ' 장중 추정')})\n════════════\n"
 
     if section == "index":
-        return f"{_head}{market_summary}{_breadth}".rstrip("\n")
+        return f"{_title}{_head(shared_prices)}{market_summary}{_breadth}".rstrip("\n")
 
     # 2. 섹터별 평균 수익률 계산
     all_target_codes = []
@@ -1066,14 +1082,10 @@ def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
     sector_data.sort(key=lambda x: x['rate'], reverse=True)
 
     if section == "sector":
-        msg = (
-            f"🏭 <b>[섹터 랭킹]</b>\n"
-            f"({datetime.now().strftime('%H:%M')} {time_str} 기준)\n"
-            f"════════════\n"
-        )
+        msg = f"🏭 <b>[섹터 랭킹]</b>\n{_head(price_map)}"
     else:
         msg = (
-            f"{_head}"
+            f"{_title}{_head(price_map)}"
             f"{market_summary}"
             f"{_breadth}"
             f"════════════\n"
@@ -1112,7 +1124,7 @@ def get_universe_ranking(shared_prices: dict = None, tag_map: dict = None) -> st
 
     msg = (
         f"🏆 <b>[오늘의 유니버스 랭킹]</b>\n"
-        f"({datetime.now().strftime('%H:%M')} 기준)\n"
+        f"({_price_time(price_map)})\n"
         f"════════════\n"
         f"🚀 <b>급등 Top 5</b>\n"
     )
@@ -1292,7 +1304,7 @@ def get_industry_theme_ranking(industry_name: str, shared_prices: dict = None,
 
     msg = (
         f"🏭 <b>[{industry_name} 테마 상세 현황]</b>\n"
-        f"({datetime.now().strftime('%H:%M')} 기준)\n"
+        f"({_price_time(price_map)})\n"
         f"════════════\n"
     )
 
@@ -1341,7 +1353,7 @@ def _get_trend_raw(code: str) -> Dict[str, float]:
         )
         if not data: return res
         output = data.get('output2', [])
-        prices = [int(x['stck_clpr']) for x in output]
+        prices = market_close.bar_closes(code, output)
         if not prices: return res
 
         def calc(idx):
@@ -1378,7 +1390,7 @@ def get_sector_fundamental_comparison(target_name: str) -> str:
         if name not in COMPANY_CODES: return None
         code = COMPANY_CODES[name]
         
-        basic = get_raw_price(code)
+        basic = _message_price(code)
         if not basic: return None
         
         cap_100m = safe_int(basic.get('hts_avls'))

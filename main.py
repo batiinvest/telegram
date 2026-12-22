@@ -12,8 +12,9 @@ import datetime
 import time
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from managers import market_timer, HistoryManager, get_session
+from managers import market_timer, HistoryManager, get_session, safe_int
 from db_utils import fetch_all_pages as _fetch_all_pages
+from market_close import latest_full_day
 
 import stock_api
 from ai_analyst import analyze_disclosure_gemini
@@ -83,15 +84,19 @@ class DartRoutingBot:
 
     def _load_cap_cache(self):
         """Supabase market_data에서 최신 시총 캐시 로드 (24시간마다 갱신).
-        ※ 전체 상장사(2000개+) 처리를 위해 페이지네이션 사용."""
+        ※ 전체 상장사(2000개+) 처리를 위해 페이지네이션 사용.
+
+        날짜는 '전 종목이 저장된 날'로 고른다. 가장 최근 날로 고르던 때엔 장중에 재시작하면 오늘(관리종목
+        300여 개뿐)이 잡혀, 시총을 모르는 나머지가 24시간 동안 거르기를 그냥 지나갔다
+        (2026-12-08~11, 1,000억 미만 회사의 긴급 공시가 종합방에 20건 넘게 나감)."""
         if not _BRIDGE_OK:
             return
         try:
             sb = _bridge._get_client()
-            date_res = sb.table('market_data').select('base_date') \
-                         .order('base_date', desc=True).limit(1).execute()
-            max_date = (date_res.data or [{}])[0].get('base_date')
-            if max_date:
+            max_date, _ = latest_full_day(sb)
+            if not max_date:
+                logging.warning("[공시봇] 시총 캐시 — 전 종목이 저장된 날을 찾지 못함 (가진 표를 그대로 씀)")
+            else:
                 all_rows = _fetch_all_pages(
                     sb.table('market_data')
                       .select('stock_code,market_cap')
@@ -104,12 +109,12 @@ class DartRoutingBot:
                     if m.get('market_cap') is not None
                 }
                 self._cap_loaded = datetime.datetime.now()
-                logging.info(f"[공시봇] 시총 캐시 로드 완료: {len(self._cap_cache)}개")
+                logging.info(f"[공시봇] 시총 캐시 로드 완료: {len(self._cap_cache)}개 ({max_date})")
         except Exception as e:
             logging.warning(f"[공시봇] 시총 캐시 로드 실패: {e}")
 
     def _get_cap(self, stock_code: str):
-        """시총 조회 (캐시, 24시간 갱신). 정보 없으면 None."""
+        """시총 조회 (캐시, 24시간 갱신). 표에 없는 회사(코넥스 · 오늘 상장)는 KIS 시총으로, 그래도 없으면 None."""
         if self._cap_loaded is None or \
            (datetime.datetime.now() - self._cap_loaded).total_seconds() > 86400:
             self._load_cap_cache()
@@ -121,7 +126,13 @@ class DartRoutingBot:
         if not stock_code:
             return None
         code = stock_code.replace('.KS', '').replace('.KQ', '').strip()
-        return self._cap_cache.get(code)
+        cap = self._cap_cache.get(code)
+        if cap is None:
+            # 시총을 모르면 거르기를 통과한다(decide_targets) → 코넥스 회사 공시가 그렇게 종합방에 나갔다
+            # (2026-11-24 티엘엔지니어링 29억 등). 글에 적으려고 방금 받은 시세라 캐시에서 나온다.
+            out = stock_api.get_raw_price(code) or {}
+            cap = (safe_int(out.get('hts_avls')) or 0) * 100_000_000 or None
+        return cap
 
     def _has_consolidated(self, stock_code: str) -> bool:
         """연결(CFS) 재무가 있는 회사인가 — 별도 잠정실적을 방송에서 뺄지(dart_rules.is_secondary_earnings).
