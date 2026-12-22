@@ -557,6 +557,8 @@ class SupabaseBridge:
         client = self._get_client()
         if not client:
             return []
+        from db_utils import _stable_order   # 정렬 없이 나눠 읽으면 줄이 겹치고 빠진다
+        query_builder = _stable_order(query_builder)
         all_rows = []
         page = 0
         while True:

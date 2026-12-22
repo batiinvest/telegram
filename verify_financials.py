@@ -71,7 +71,7 @@ def _load_data(sb, monitored_only: bool = True,
         while True:
             res = sb.table("companies").select("code") \
                 .eq("is_monitored", True) \
-                .range(page * 1000, (page + 1) * 1000 - 1).execute()
+                .order("id").range(page * 1000, (page + 1) * 1000 - 1).execute()
             if not res.data:
                 break
             for r in res.data:
@@ -100,7 +100,7 @@ def _load_data(sb, monitored_only: bool = True,
         q = sb.table("financials").select(select_cols)
         if year_filter:
             q = q.eq("bsns_year", year_filter)
-        res = q.range(page * 1000, (page + 1) * 1000 - 1).execute()
+        res = q.order("id").range(page * 1000, (page + 1) * 1000 - 1).execute()
         if not res.data:
             break
         rows.extend(res.data)
@@ -572,7 +572,7 @@ def main():
         while True:
             res = sb.table("companies").select("code") \
                 .eq("is_monitored", True) \
-                .range(page * 1000, (page + 1) * 1000 - 1).execute()
+                .order("id").range(page * 1000, (page + 1) * 1000 - 1).execute()
             if not res.data:
                 break
             for r in res.data:

@@ -1645,7 +1645,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
             page = 0
             while True:
                 res = sb.table("companies").select("name, code").eq("active", True) \
-                    .range(page * 1000, (page + 1) * 1000 - 1).execute()
+                    .order("id").range(page * 1000, (page + 1) * 1000 - 1).execute()
                 if not res.data: break
                 raw_all.extend(res.data)
                 if len(res.data) < 1000: break
@@ -1669,7 +1669,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
             targets_raw = []
             page = 0
             while True:
-                res = q.range(page * 1000, (page + 1) * 1000 - 1).execute()
+                res = q.order("id").range(page * 1000, (page + 1) * 1000 - 1).execute()
                 if not res.data: break
                 targets_raw.extend(res.data)
                 if len(res.data) < 1000: break

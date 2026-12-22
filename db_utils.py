@@ -20,6 +20,49 @@ import time
 
 log = logging.getLogger(__name__)
 
+# 표마다 한 줄을 하나로 정하는 열 — 여러 페이지로 나눠 읽을 때의 정렬 기준.
+# 정렬 없이 1,000줄씩 읽으면 페이지마다 DB가 줄을 다른 순서로 줘서 같은 줄이 두 번 들어오고 다른 줄은 빠진다.
+# 2026-12-21 업종 등락률: 312종목 중 57종목이 빠지고 나머지가 겹쳐, 바이오(+4.2%)가 1위인 날에
+# '오늘은 로봇(+4.4%)이 주도'로 나갔다(실제 로봇 +2.7%).
+# market_data를 id로 정렬하면 날짜 조건을 두고도 21만 줄을 훑을 수 있어 (날짜, 종목)으로 정렬한다.
+_ROW_KEYS = {
+    'market_data':           ('base_date', 'stock_code'),
+    'companies':             ('id',),
+    'financials':            ('id',),
+    'leading_stocks':        ('id',),
+    'consensus_estimates':   ('id',),
+    'insider_trades':        ('id',),
+    'export_items':          ('id',),
+    'export_workdays':       ('ym',),
+    'fear_greed_daily':      ('base_date',),
+    'us_market':             ('base_date', 'ticker', 'industry'),
+    'short_selling_history': ('base_date', 'stock_code'),
+}
+
+
+def _stable_order(q):
+    """조회에 정렬이 없거나 모자라면 _ROW_KEYS의 열을 뒤에 붙인다(부르는 쪽이 정한 정렬이 먼저).
+
+    표를 모르면 그대로 두되, 정렬이 아예 없으면 기록을 남긴다 — 새 표를 여러 페이지로 읽으려면
+    .order()를 직접 붙이거나 _ROW_KEYS에 넣는다."""
+    req = getattr(q, 'request', None)
+    path, params = getattr(req, 'path', None), getattr(req, 'params', None)
+    if path is None or params is None:       # 시험용 가짜 조회 등
+        return q
+    table = str(path).split('?')[0].rstrip('/').rsplit('/', 1)[-1]
+    have = [c.split('.')[0] for v in params.get_list('order') for c in v.split(',') if c]
+    keys = _ROW_KEYS.get(table)
+    if keys is None:
+        if not have:
+            log.warning(f"[db_utils] {table}: 정렬 없이 여러 페이지로 읽음 — 줄이 겹치거나 빠질 수 있음")
+        return q
+    if 'id' in have:                         # id까지 정렬돼 있으면 순서가 이미 하나로 정해진다
+        return q
+    for c in keys:
+        if c not in have:
+            q = q.order(c)
+    return q
+
 
 def fetch_all_pages(query_builder, page_size: int = 1000) -> list:
     """
@@ -32,6 +75,8 @@ def fetch_all_pages(query_builder, page_size: int = 1000) -> list:
     Returns:
         전체 rows 리스트. 페이지 조회가 3회 재시도 후에도 실패하면
         부분 데이터를 반환하지 않고 RuntimeError를 올린다.
+
+    정렬: 부르는 쪽이 정렬을 안 붙였으면 표의 고유 열로 붙인다(_stable_order).
 
     주의:
         query_builder 객체는 재사용이 안 되는 경우가 있으므로
@@ -52,6 +97,7 @@ def iter_pages(query_builder, page_size: int = 1000):
     예: 11-21 재무 백필이 재무 캐시(financials 54페이지)를 받던 중 연결이 한 번 끊겨('175' —
     HTTP/2 스트림 번호) 재시도 없이 통째로 실패했다.
     """
+    query_builder = _stable_order(query_builder)
     page: int = 0
     total: int = 0
     while True:

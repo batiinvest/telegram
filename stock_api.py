@@ -1012,7 +1012,11 @@ def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
                           section: str = "all") -> str:
     """section='all'(기본) 지수+시장폭+섹터 랭킹 / 'index' 지수+시장폭만 / 'sector' 섹터 랭킹만.
     마감 브리핑을 시황·관심종목 2개 메시지로 나누면서 추가 — 섹터 랭킹은 관심종목
-    시총가중 평균이라 관심종목 메시지로 간다. 점심 브리핑·명령어는 'all' 그대로."""
+    평균이라 관심종목 메시지로 간다. 점심 브리핑·명령어는 'all' 그대로.
+
+    섹터 등락률 = 종목마다 같은 비중으로 평균(2026-12-22). 예전엔 시총가중이라 같은 날 '로봇'이
+    여기선 +11.49%, 산업방 마감 브리핑에선 +2.9%로 나갔다 — 20종목 중 현대자동차(+16%) 하나가 만든
+    숫자였다. 앱·오늘의 판단·산업 브리핑·주간 결산이 모두 같은 비중이라 그쪽에 맞춘다."""
     if not INDUSTRY_HIERARCHY: return "⚠️ 산업 분류 데이터가 없습니다."
 
     from format_utils import fmt_change_pct
@@ -1063,19 +1067,9 @@ def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
     
     for ind_name, codes in sector_map.items():
         if not codes: continue
-        wsum = 0.0   # Σ(등락률 × 시총)
-        csum = 0.0   # Σ(시총)
-        for code in codes:
-            if code in price_map:
-                data = price_map[code]
-                rate = safe_float(data.get('prdy_ctrt'))
-                cap = safe_int(data.get('hts_avls')) or 0
-                if cap > 0:
-                    wsum += rate * cap
-                    csum += cap
-        
-        if csum > 0:
-            sector_data.append({"name": ind_name, "rate": wsum / csum})
+        rates = [safe_float(price_map[c].get('prdy_ctrt')) for c in dict.fromkeys(codes) if c in price_map]
+        if rates:
+            sector_data.append({"name": ind_name, "rate": sum(rates) / len(rates)})
 
     if not sector_data: return "❌ 전광판 데이터를 집계하지 못했습니다."
 
