@@ -17,8 +17,26 @@ def row(code, day, price=100, cap=1_000 * st.EOK, f=0, i=0):
 
 def test_themes_follow_original_order_and_have_unique_etfs():
     names = [n for n, _ in st.THEMES]
-    assert len(names) == len(set(names)) == 33 and len({c for _, c in st.THEMES}) == 33
-    assert names[:3] == ['은행', '보험', '증권'] and names[-1] == '코스닥바이오' and st.NO_ETF == ['보안']
+    assert len(names) == len(set(names)) == 34 and len({c for _, c in st.THEMES}) == 34
+    assert names[:3] == ['은행', '보험', '증권'] and names[-2:] == ['코스닥바이오', '보안']
+
+
+def test_fixed_lists_follow_original_and_skip_krx(monkeypatch):
+    assert {k: len(v[1]) for k, v in st.FIXED.items()} == {'로봇': 31, '화장품': 17, '의료AI': 21, '보안': 13}
+    assert set(st.FIXED) <= {n for n, _ in st.THEMES} and all(cs == sorted(set(cs)) for _, cs in st.FIXED.values())
+    assert '005930' not in st.FIXED['로봇'][1] and '000660' in st.FIXED['로봇'][1] and '053800' in st.FIXED['보안'][1]
+    asked = []
+
+    class Krx:
+        def login(self): pass
+        def etf_list(self): return {c: {'isin': c, 'name': c} for _, c in st.THEMES if c}
+        def pdf(self, isin, day):
+            asked.append(isin)
+            return [{'COMPST_ISU_CD': '005930'}]
+    monkeypatch.setitem(sys.modules, 'collect_active_etf', type(sys)('collect_active_etf'))
+    sys.modules['collect_active_etf'].Krx = Krx
+    comp, _ = st.fetch_comp('2026-12-22')
+    assert len(asked) == len(comp) == 30 and '445290' not in asked and not set(comp) & set(st.FIXED)
 
 
 def test_stock_codes_skips_cash_and_futures():
@@ -134,7 +152,7 @@ def test_run_adds_today_with_new_composition(world, monkeypatch):
     monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A', 'B']}, {'은행': 'KODEX 은행'}))
     p = st.run()['payload']
     assert p['asof'] == DAYS[-1] == p['comp_day'] and p['themes'][0]['hist'][-1] == [DAYS[-1], ['A', 'B']]
-    assert p['themes'][0]['cap'][-1] == 2000 and p['themes'][0]['cap'][-2] == 5000 and len(world.saved) == 1
+    assert p['themes'][0]['cap'][-1] == 2000 and [t['name'] for t in p['themes'] if t['fixed']] == ['로봇', '화장품', '의료AI', '보안'] and p['themes'][0]['cap'][-2] == 5000 and len(world.saved) == 1
 
 
 def test_run_keeps_going_with_last_composition_when_krx_fails(world, monkeypatch):
