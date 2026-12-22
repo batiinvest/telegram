@@ -7,7 +7,7 @@ KIS 현재가(inquire-price)는 16시 뒤에도 장후 거래를 따라 계속 �
 (2026-12-09 AP위성 +13.71% — 종가 기준 +0.21%).
 
 공식 종가 = market_data 에서 전 종목이 저장된 날의 값. job_collect_market_closing이 15:45에 시작해 15:54에
-끝낸다. 09:30 · 12:00 수집은 관리종목 300여 개만 오늘 날짜로 먼저 저장하므로 행 수로 가른다(latest_full_day).
+끝낸다(수능일은 16:45 — kr_session). 09:30 · 12:00 수집은 관리종목 300여 개만 오늘 날짜로 먼저 저장하므로 행 수로 가른다(latest_full_day).
 
 장중 감시처럼 지금 값이 필요한 곳(realtime_alert · collect_market)은 kis_client.get_raw_price를 그대로 쓴다.
 """
@@ -15,6 +15,7 @@ import datetime
 import logging
 import threading
 
+import kr_session
 from managers import market_timer
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 FULL_ROWS = 1000        # 이만큼 저장돼 있어야 '전 종목'으로 본다 (앱 js/config.js MARKET_FULL_MIN과 같은 값)
 CLOSE_DAY = 'close_day'                 # 종가로 맞춘 시세에 붙이는 표시 — 'YYYY-MM-DD'
 
+# 평소 시간표 기준 — 수능일은 한 시간씩 늦다(_phase가 kr_session으로 맞춘다)
 _OPEN    = datetime.time(9, 0)
 _SETTLED = datetime.time(15, 40)        # 이때부터 KIS 현재가 = 종가 (15:30 동시호가 체결이 반영된 뒤)
 _AFTER   = datetime.time(16, 0)         # 이때부터 장후 거래가 섞인다 → 저장해 둔 종가를 쓴다
@@ -95,7 +97,7 @@ def _closes(now: datetime.datetime) -> tuple:
 
 def _phase(now: datetime.datetime) -> str:
     """'live' 장중 · 'settled' 막 마감(KIS 값이 곧 종가) · 'after' 장후 · 'before' 개장 전이거나 휴장일"""
-    t = now.time()
+    t = kr_session.regular_clock(now)
     if t < _OPEN or market_timer.is_kr_holiday():
         return 'before'
     return 'live' if t < _SETTLED else 'settled' if t < _AFTER else 'after'

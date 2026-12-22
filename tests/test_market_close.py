@@ -103,6 +103,25 @@ def test_right_after_the_close_kis_value_is_the_close(world):
     assert mc.tag(mc.with_close('005930', kis())) == ''
 
 
+def test_csat_day_closes_an_hour_later(world):
+    """수능일(16:30 마감) — 15:45는 장중이다. 종가는 16:40부터, 장후 가격은 17:00부터 섞인다."""
+    day = '2027-11-18'
+    world.db.counts = {day: 311}
+    live = kis()
+    for hhmm in ('10:30', '15:45', '16:29'):
+        world.at(f'{day} {hhmm}')
+        out = mc.with_close('005930', live)
+        assert out is live and mc.tag(out) == '' and mc.bar_closes('005930', BARS) == [177800, 185600]
+    world.at(f'{day} 16:45')
+    assert mc.tag(mc.with_close('005930', live)) == '종가'
+    world.db.counts, world.db.rows = {day: 2574}, {day: [SAMSUNG]}
+    world.at(f'{day} 17:05')
+    out = mc.with_close('005930', live)
+    assert out['stck_prpr'] == '178900' and mc.tag(out) == '종가'
+    world.at('2027-11-17 15:45')                               # 다른 날은 그대로
+    assert mc.tag(mc.with_close('005930', live)) == '종가'
+
+
 def test_missing_closing_run_is_not_labelled_as_close(world):
     """2026-11-26처럼 마감 수집이 늦은 저녁 — 정오에 저장된 관리종목 311개를 종가로 쓰면 안 된다."""
     world.db.counts[DAY] = 311

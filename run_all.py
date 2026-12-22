@@ -25,6 +25,7 @@ if __name__ == "__main__" and sys.platform.startswith("linux") and "PYTHONMALLOC
         print(f"⚠️ [메모리] 할당자 설정 재실행 실패 — 기본값으로 계속: {_e}", file=sys.stderr)
 
 import time
+import datetime
 import logging
 import functools
 import threading
@@ -46,6 +47,7 @@ except ImportError as e:
     sys.exit(1)
 
 import job_state
+import kr_session
 from job_infra import _bridge, _BRIDGE_OK, set_expected_jobs, wait_for_jobs
 from jobs_collect import (
     job_sync_listed_companies, job_sync_listed_catchup, job_cleanup_market_data, job_collect_financials, job_backfill_financials,
@@ -184,6 +186,22 @@ def _check_order_deps(jobs):
         logging.info(f"🔗 [순서] 완료에 묶인 잡 {len(_ORDER_DEPS)}쌍 확인")
 
 
+def _after_close(at: str, job_fn):
+    """정규장 마감에 붙은 잡 등록 — 수능일(마감 16:30)엔 한 시간 뒤에 돈다(kr_session).
+    두 시각을 다 걸어 두고 그날 맞지 않는 쪽은 그냥 지나간다. 낮에 봇이 다시 켜져도 그대로 지켜진다."""
+    schedule.every().day.at(at).do(kr_session.only_when(False, job_fn))
+    schedule.every().day.at(kr_session.late_at(at)).do(kr_session.only_when(True, job_fn))
+
+
+def _check_late_days():
+    """올해 수능일이 kr_session에 없으면 관리자 방에 알린다 — 모르고 지나가면 장중 값이 종가로 저장된다."""
+    year = kr_session.missing_year(datetime.date.today())
+    if year:
+        logging.error(f"❌ [수능일] {year}년 날짜가 kr_session.LATE_DAYS에 없습니다")
+        _notify_admin(f"❌ <b>[수능일 확인]</b> {year}년 수능 날짜가 등록돼 있지 않습니다.\n"
+                      "그날은 증시가 16:30에 끝나 마감 수집을 한 시간 늦춰야 합니다. kr_session.py에 날짜를 적어 주세요.")
+
+
 def run_scheduler():
     logging.info("🚀 [스케줄러] 시작 (schedule 라이브러리 적용)")
     schedule.clear()  # 재시작 시 중복 job 방지 — 없으면 이미 지난 시각 job이 즉시 실행됨
@@ -208,13 +226,14 @@ def run_scheduler():
     schedule.every().day.at("13:25").do(job_collect_foreign_institution)  # 기관/외국인 수급 ③
     schedule.every().day.at("14:35").do(job_collect_foreign_institution)  # 기관/외국인 수급 ④
     schedule.every().day.at("15:35").do(job_collect_foreign_institution)  # 기관/외국인 수급 ⑤ (장 마감 최종)
-    schedule.every().day.at("16:10").do(_threaded(job_collect_macro))  # 장 마감 후 매크로 수집
+    # 마감 수집은 16:45 수급보다 먼저 등록한다 — 수능일엔 둘 다 16:45라 등록한 순서로 돈다(17:00부터 장후 가격이 섞인다)
+    _after_close("15:45", job_collect_market_closing)    # 장 마감 확정치 수집 (정규장 종가 직후·시간외 前 — 17:00은 시간외단일가라 종가 오염됨. 외국인 순매수는 별도 잡)
+    _after_close("16:10", _threaded(job_collect_macro))  # 장 마감 후 매크로 수집
     schedule.every().day.at("16:20").do(_threaded(job_collect_us_etf)) # US ETF 수집 (미장 전일 종가)
-    schedule.every().day.at("16:30").do(job_portfolio_nav)             # 투자노트 순자산·기준가 일별 (정규장 종가 수집 15:45 뒤)
+    _after_close("16:30", job_portfolio_nav)             # 투자노트 순자산·기준가 일별 (정규장 종가 수집 15:45 뒤)
     schedule.every().day.at("17:20").do(job_collect_new_high)          # 신고가 종목 수집 (장마감 확정 수집 17:00 이후 — market_data 기준)
     schedule.every().day.at("16:45").do(job_collect_investor_trend)    # 종목별 외국인·기관 순매수 확정 (sector_summary 전)
     schedule.every().day.at("18:15").do(job_collect_investor_trend_ranked)  # 수급 확정 정산 + 거래대금 상위 종목 확장 (18:30 브리핑 Top3를 시장 전체 기준으로)
-    schedule.every().day.at("15:45").do(job_collect_market_closing)    # 장 마감 확정치 수집 (정규장 종가 직후·시간외 前 — 17:00은 시간외단일가라 종가 오염됨. 외국인 순매수는 별도 잡)
     schedule.every().day.at("17:05").do(job_short_surge)               # 공매도 수집 + 5일 평균 대비 2배 급증 알림
     schedule.every().day.at("17:15").do(job_sector_summary)            # 산업별 일별 요약 집계
     schedule.every().day.at("19:45").do(job_sector_summary)            # 산업집계 재계산 (19:30 수급 확정 후 — 당일 최종 반영)
@@ -249,7 +268,7 @@ def run_scheduler():
     schedule.every().day.at("18:40").do(_threaded(job_collect_estimates))  # 종목추정실적 (미래 매출/영업이익 + 상향감지) — KIS 약 9분
     schedule.every().day.at("18:50").do(_threaded(_after(job_flow_empty, (job_krx_buy, "18:42"), (job_collect_estimates, "18:40"), timeout_min=20)))  # 전종목 수급 정산(30일)+빈집 판정 — 25~35분. 당일 매수대금·추정실적(KIS)이 끝난 뒤
     schedule.every().day.at("19:12").do(_threaded(_after(job_sector_theme, (job_flow_empty, "18:50"))))  # 업종 수급 34개(원본 묶음 = ETF 구성종목) — 수급 정산이 끝난 뒤, 약 1분
-    schedule.every().day.at("16:02").do(_threaded(job_sio))  # SIO 과매도·과매수(코스피200·코스닥150·코스피대형주) — 15:45 전 종목 마감 수집(~15:55) 뒤
+    _after_close("16:02", _threaded(job_sio))  # SIO 과매도·과매수(코스피200·코스닥150·코스피대형주) — 15:45 전 종목 마감 수집(~15:55) 뒤
     schedule.every().day.at("18:46").do(_threaded(job_sio))  # 한 번 더 — 수집값이 고쳐졌으면 반영(upsert)
     schedule.every().day.at("18:42").do(_threaded(job_krx_buy))  # KRX 당일 투자자별 매수대금 → market_data (18:50 컨셉 계산 앞, 약 10초)
     schedule.every().day.at("20:40").do(_threaded(job_krx_buy))  # 한 번 더 — 시간외·대량매매 반영 뒤 값 (다른 행만 씀)
@@ -299,6 +318,7 @@ def run_scheduler():
     # 등록된 잡 목록 스냅샷 — 19:50 운영요약의 '미실행' 판정 기준
     set_expected_jobs(schedule.get_jobs())
     _check_order_deps(schedule.get_jobs())
+    _check_late_days()
 
     loop_count = 0
     while True:
