@@ -43,11 +43,12 @@
 | `managers.py` | KIS 토큰·호출(전역 RateLimiter 15/s), 텔레그램 발송(4096 분할·429 retry_after·DRY_RUN), 시장시간/휴장일 |
 | `kis_client.py` | KIS 시세 조회 + inquire-price 45초 메모리 캐시 (수집기는 stock_api 대신 이것만 import) |
 | `stock_api.py` | 텔레그램 메시지 빌더(전광판·랭킹·종목 브리핑 등) + 하위호환 facade |
+| `market_close.py` | 정규장 밖 시세를 공식 종가로 맞춤(마감 브리핑·공시·뉴스 시세 줄), 전 종목이 저장된 최신일 찾기 |
 | `naver_report.py` | 네이버 증권 리포트 수집 → PDF 전송 + Gemini 구조화 캡션(옵션) |
 | `supabase_bridge.py` | 봇 런타임용 클라이언트, app_config 5분 캐시, heartbeat, rooms/키워드 로드 |
 | `db_client.py` / `db_utils.py` / `collect_utils.py` | 수집용 클라이언트 싱글톤, 페이지네이션, 배치 upsert/부분갱신 |
 | `logger_config.py` | 중앙 로깅 — 민감정보 자동 마스킹 + RotatingFileHandler(10MB×5) |
-| `format_utils.py` / `telegram_utils.py` | 숫자·등락률 포맷, 관리자 채팅방 조회 |
+| `format_utils.py` / `telegram_utils.py` | 숫자·등락률 포맷, 관리자 채팅방 조회(DB → 마지막 값 → `.env ADMIN_CHAT_ID`, 공개방으로는 안 보냄) |
 
 ### 수집기 (스케줄/CLI 겸용)
 `collect_market`(KIS 시세→market_data) · `collect_financials`(DART 재무) ·
