@@ -2,7 +2,11 @@
 disclosure_digest.py — 메인 채널 저녁 공시 다이제스트 (매일 19:00)
 
 오늘 봇이 발송한 공시(notice_history)를 주요·긴급 등급만 골라 카테고리별로 요약.
-실적/계약/청약/상장폐지는 원문 재파싱(get_disclosure_detail)으로 핵심 수치 enrich.
+실적/계약/청약/상장폐지 등은 원문 재파싱(get_disclosure_detail)으로 핵심 수치 enrich.
+
+주요 공시는 한 건도 말없이 빠지지 않는다(2026-12-22) — _bucket이 모든 공시에 칸을 정하고, 칸에 안 실은 것은
+맨 아래 '뺀 공시'에 종류와 건수로 적는다. 예전엔 모르는 종류를 그냥 버려 12-08~22 주요 601건 중 163건
+(정정 제외)이 표시도 없이 빠졌다 — HK이노엔 기술수출·코미코 전환사채 1,500억·한화솔루션 영업양도 등.
 
 jobs_briefing.job_disclosure_digest 가 generate()를 호출해 DEFAULT_CHAT_ID로 발송.
 """
@@ -289,7 +293,8 @@ def _render_urgent(urgent):
                              ('해제', '거래정지 해제', False), ('일시정지', '거래 일시 정지', False)):
         names = list(dict.fromkeys(''.join(x) if isinstance(x, tuple) else x for x in g[key]))
         if names:
-            lines.append(f'• {head}{f" {len(names)}곳" if count else ""}: {"·".join(names[:8])}')
+            more = f' 외 {len(names) - 8}곳' if len(names) > 8 else ''
+            lines.append(f'• {head}{f" {len(names)}곳" if count else ""}: {"·".join(names[:8])}{more}')
     lines += [f'• {c} — {t}' for c, t in dict.fromkeys(others)]
     return lines
 
@@ -303,6 +308,10 @@ _GOV_NAMES = (
     ('최대주주변경을수반하는주식양수도계약',       '최대주주 변경 주식양수도 계약 체결'),
     ('최대주주인명목회사',                       '최대주주(명목회사)의 최대주주 변경'),
     ('최대주주변경',                             '최대주주 변경'),
+    ('특수관계인에대한영업양도',                  '계열사에 영업양도'),
+    ('영업양도결정',                             '영업양도 결정'),
+    ('영업양수결정',                             '영업양수 결정'),
+    ('채무인수결정',                             '채무인수 결정'),
     ('합병등종료보고서(합병)',                    '합병 완료'),
     ('합병등종료보고서(자산양수도)',               '자산양수도 완료'),
     ('합병등종료보고서',                          '합병 등 완료'),
@@ -329,6 +338,176 @@ def _gov_label(nm: str) -> str:
     return ''
 
 
+# ── 주요 공시마다 칸 정하기 ──────────────────────────────────────────────────
+# 싣지 않고 건수만 적는 종류 — 이름(공백 뺀 것)에 들어 있는 말 → 맨 아래 '뺀 공시'에 쓸 말
+_ROUTINE = (
+    ('유동성공급계약',       '유동성공급계약'),        # 거래소 시장조성 계약 — 예전엔 '공급계약·수주' 칸에 실렸다
+    ('지급수단별',           '하도급 대금 공시'),
+    ('사업보고서',           '정기보고서'),
+    ('반기보고서',           '정기보고서'),
+    ('분기보고서',           '정기보고서'),
+    ('주주명부폐쇄',         '배당·권리 기준일'),
+    ('배당기준일',           '배당·권리 기준일'),
+    ('배당락',               '배당·권리 기준일'),
+    ('권리락',               '배당·권리 기준일'),
+)
+_ANN = re.compile(r'^(?:투자판단관련주요경영사항|기타(?:주요)?경영사항|수시공시의무관련사항)')
+
+
+def _bucket(nm: str) -> str:
+    """주요 공시 이름 → 칸. '-종류'는 싣지 않고 건수만 적는 것.
+    낱말이 이름 어딘가에 있는지가 아니라 몸통으로 가른다 — '공급계약해지'가 새 수주로(에이치와이티씨 12-14),
+    '유상증자결정 철회'가 유상증자 결정으로(크라우드웍스 8-21) 실렸다."""
+    base, notes, _who, amended = _name_parts(nm)
+    flat, note = re.sub(r'\s+', '', base), re.sub(r'\s+', '', ' '.join(notes))
+    if '잠정' in nm:
+        return 'earn'
+    if amended:
+        return '-정정'
+    for k, label in _ROUTINE:
+        if k in flat or (_ANN.match(flat) and k in note):
+            return '-' + label
+    if _ANN.match(flat):
+        if re.search(r'배당(?:실시)?계획', note):
+            return 'dividend'
+        if '철회' in note and re.search(r'증자|사채', note):
+            return 'bond' if '사채' in note else 'capital'
+        return 'news'
+    if '공급계약' in flat or '수주' in flat:
+        return 'cancel' if '해지' in flat else 'contract'
+    if '손익구조' in flat:
+        return 'swing'
+    full = flat + note
+    if '청약결과' in flat:                            # '유상증자또는주식관련사채등의청약결과'
+        return 'capital'
+    if '발행결과' in flat or '사채' in full or '청구권' in flat:
+        return 'bond'                                # 발행결과는 본문을 보고 증자면 증자 칸으로 옮긴다
+    if '특수관계인' not in flat and re.search(r'증자결정|발행가액', full):
+        return 'capital'
+    if '배당결정' in flat:
+        return 'dividend'
+    if '소송' in flat:
+        return 'suit'
+    return 'gov' if _gov_label(nm) else 'etc'
+
+
+def _no_paren(s: str) -> str:
+    return re.sub(r'\s*\(.*$', '', s or '').strip()
+
+
+def _short(s: str, n: int = 70) -> str:
+    s = re.sub(r'\s+', ' ', s or '').strip()
+    return s if len(s) <= n else s[:n].rstrip() + '…'
+
+
+def _news_line(nm: str, detail: str) -> str:
+    """투자판단 관련 주요경영사항 등 — 제목과, 계약이면 금액까지."""
+    base, notes, who, _am = _name_parts(nm)
+    head = re.search(r'^📌 (.+)$', detail, re.M)
+    # 괄호 안이 '임상시험계획승인신청등결정' 같은 서식 이름뿐이면 본문 제목을 쓴다
+    named = [x for x in notes if not re.match(r'임상시험(?:계획|결과)', re.sub(r'\s+', '', x))]
+    title = named[-1] if named else head.group(1) if head else notes[0] if notes else base
+    tail = ''
+    if '해지' not in title and re.search(r'계약|수출|이전|라이선스', title):
+        m = re.search(r'계약\s?금액\s*:[^\S\n]*(.*)(?:\n\s*(.*))?', detail)
+        amt = next((x.strip(' •-') for x in (m.groups() if m else ()) if x and re.search(r'\d', x)), '')
+        if amt:
+            tail = ' · ' + _short(re.sub(r'^최대\s*계약금액', '최대', amt), 45)
+        elif '비공개' in detail:
+            tail = ' · 금액 비공개'
+    elif re.search(r'기술료|마일스톤', title):
+        m = re.search(r'\(약\s*[\d,조 ]+억\s*원?\)', detail)
+        tail = ' · ' + m.group(0).strip('()') if m else ''
+    return f'{who}{_short(title)}{tail}'
+
+
+def _bond_line(nm: str, detail: str):
+    """사채·발행결과·청구권 → (칸, 한 줄). 발행결과는 유상증자일 수도 있다."""
+    base, notes, who, _am = _name_parts(nm)
+    note = ' '.join(notes)
+    full = re.sub(r'\s+', '', base + note)
+    if '철회' in note:
+        return 'bond', f'{who}{_short(note)}'
+    if '청구권' in full:
+        what = re.sub(r'^.*의\s*', '', _field(detail, '구분')) or base
+        n = _field(detail, '행사주식수')
+        return 'bond', f'{who}{what}' + (f' {n}' if n else '')
+    if '발행결과' in full:
+        amt = _no_paren(_field(detail, '조달금액'))
+        kind = next((k for k in ('전환사채', '신주인수권부사채', '교환사채') if k in detail), '')
+        return ('bond' if kind else 'capital',
+                f'{who}{kind or "유상증자"} {amt + " " if amt else ""}발행 완료')
+    kind = next((k for k in ('신주인수권부사채', '교환사채', '전환사채') if k in full), '사채')
+    if '만기전사채취득' in full:
+        amt = _no_paren(_field(detail, '취득 권면총액'))
+        return 'bond', f'{who}{kind} {amt + " " if amt else ""}만기 전 취득'
+    if '만기전취득결정' in full:
+        return 'bond', f'{who}{kind} 만기 전 취득 결정'
+    if '매도결정' in full:
+        return 'bond', f'{who}보유 {kind} 매도 결정'
+    if '발행결정' in full:
+        amt, px = _no_paren(_field(detail, '발행금액')), _field(detail, '전환가액').split('/')[0].strip()
+        px_name = {'전환사채': '전환가', '신주인수권부사채': '행사가', '교환사채': '교환가'}.get(kind, '가격')
+        return 'bond', f'{who}{kind} {amt + " " if amt else ""}발행 결정' + (f' · {px_name} {px}' if px else '')
+    return 'bond', _title_label(nm)
+
+
+def _capital_line(corp: str, nm: str, detail: str) -> str:
+    """증자·청약 한 줄(회사 이름 포함)."""
+    base, notes, who, _am = _name_parts(nm)
+    flat, note = re.sub(r'\s+', '', base), ' '.join(notes)
+    name = f'{corp}({who.strip()})' if who else corp
+    if '철회' in note:
+        return f'{name} {_short(note)}'
+    if '청약결과' in flat:
+        r = re.sub(r'.*청약률:\s*', '', _detail_line(detail, '청약률'))
+        over = ' (초과청약)' if re.match(r'1[0-9][0-9]', r) else ''
+        return f'{name} 청약률 {r}{over}' if r else f'{name} 청약결과'
+    if '발행가액' in flat:
+        first = '1차' in flat
+        px = _no_paren(_field(detail, '1차 발행가액')) if first else ''
+        if not px and (m := re.search(r'확정가액\(원\)\s*:?\s*([\d,]+)', detail)):
+            px = m.group(1) + '원'
+        return f'{name} 유상증자 {"1차" if first else "확정"} 발행가' + (f' {px}' if px else ' 결정')
+    if '무상증자결정' in flat + note.replace(' ', '') and '유무상' not in flat:
+        n = _field(detail, '무상배정')
+        return f'{name} 무상증자' + (f' {n}' if n else ' 결정')
+    # 금액 없이 이름만 나가 규모를 알 수 없었다(하이브 10-27) — 조달금액·방식을 붙인다
+    amt = _field(detail, '조달금액') or _field(detail, '조달')   # 종속회사 서식은 '조달: 타법인취득자금 …'
+    tail = ' · '.join(x for x in (amt, _field(detail, '방식')) if x)
+    kind = '유무상증자' if '유무상' in flat else '유상증자'
+    return f'{name} {kind}' + (f' {tail}' if tail else '결정')
+
+
+def _dividend_line(corp: str, nm: str, detail: str) -> str:
+    who = _name_parts(nm)[2]
+    name = f'{corp}({who.strip()})' if who else corp
+    kind = re.search(r'(결산|중간|분기|특별|반기)\s*배당', detail)
+    m = re.search(r'1주당\s*(?:배당금\s*:\s*)?([\d,.]+)\s*원', detail)
+    y = re.search(r'시가배당률\s*([\d.]+%)', detail)
+    plan = ' 계획' if '계획' in nm else ''
+    return (f'{name} {kind.group(1) + "배당" if kind else "배당"}{plan}' + (f' 1주당 {m.group(1)}원' if m else '')
+            + (f' (시가배당률 {y.group(1)})' if y else ''))
+
+
+def _suit_line(nm: str, detail: str) -> str:
+    base, _notes, who, _am = _name_parts(nm)
+    what = '소송 판결·결정' if '판결' in base else '소송 제기'
+    case, amt = _field(detail, '사건'), _field(detail, '청구금액')
+    return f'{who}{what}' + (f'({_short(case, 30)})' if case else '') + (f' · 청구 {amt}' if amt else '')
+
+
+def _listing(title: str, lines, cap: int = 10, unit: str = '건') -> str:
+    """칸 하나 — cap개까지 싣고 나머지는 '외 N건'. 똑같은 줄은 한 줄로 '(2건)'."""
+    n = OrderedDict()
+    for x in lines:
+        n[x] = n.get(x, 0) + 1
+    rows = [f'• {x}' + (f' ({k}건)' if k > 1 else '') for x, k in n.items()]
+    if len(rows) > cap:
+        rows = rows[:cap] + [f'• 외 {len(rows) - cap}{unit}']
+    return '\n'.join([title] + rows)
+
+
 def generate(sb=None, day: datetime.date = None) -> str:
     """저녁 공시 다이제스트 메시지 생성. 발송할 게 없으면 빈 문자열.
     day: 지난 날짜 다시 만들기(검증용) — 기본은 오늘(KST)."""
@@ -350,8 +529,9 @@ def generate(sb=None, day: datetime.date = None) -> str:
         return ''
 
     urgent = [i for i in items if i[0] == 'urgent']
-    earn, contract, subs, gov = OrderedDict(), [], [], OrderedDict()
-    misc_increase = []
+    earn, contract, gov = OrderedDict(), [], OrderedDict()
+    cancel, capital, bond, dividend, news, suit, swing, etc = ([] for _ in range(8))
+    left_out = OrderedDict()                      # 싣지 않은 주요 공시 — 종류: 건수
 
     # 잠정실적은 회사마다 한 건 — 연결 > 별도 > 자회사(지주가 낸 자회사 실적). 예전엔 먼저 온 서식을 써서
     # 지주사 줄에 자회사 숫자가 들어갈 수 있었다(HD한국조선해양 10-28: 자회사·별도·연결 3건이 1분 안에)
@@ -362,38 +542,60 @@ def generate(sb=None, day: datetime.date = None) -> str:
             if corp not in earn_pick or pr > earn_pick[corp][0]:
                 earn_pick[corp] = (pr, rc)
 
+    n_contract = 0
     for lvl, corp, nm, rc in items:
-        if lvl == 'skip':
+        # 긴급(공개매수·거래정지)은 위 칸에 이미 있다 — 실적·계약·증자만 숫자를 붙여 아래에도 싣는다
+        kind = _bucket(nm)
+        if lvl == 'skip' or (lvl == 'urgent' and kind not in ('earn', 'contract', 'capital')):
+            continue
+        if lvl not in ('urgent', 'major') and kind not in ('earn', 'contract', 'capital', 'gov'):
+            kind = '-일반 등급'                    # 특수관계인 거래·대표이사 변경 등 — 건수만
+        if kind.startswith('-'):
+            left_out[kind[1:]] = left_out.get(kind[1:], 0) + 1
             continue
         try:
-            if '잠정' in nm:
+            if kind == 'earn':
                 if earn_pick.get(corp, (0, None))[1] != rc:
-                    continue
-                d = get_disclosure_detail(rc, nm)
+                    continue                      # 같은 회사의 별도·자회사 서식
+                d = get_disclosure_detail(rc, nm) or ''
                 rev, rev_yoy = _earn_metric(d, '매출')
                 op, op_yoy = _earn_metric(d, '영업이익')
                 if rev:
                     earn[corp] = (rev, op, op_yoy, rev_yoy, earn_pick[corp][0] == 0)
-            elif ('공급계약' in nm or '수주' in nm) and '정정' not in nm and len(contract) < 20:
-                d = get_disclosure_detail(rc, nm)
-                contract.append((corp, _contract_amount(d), '자회사' in nm))
-            elif '청약결과' in nm:
-                d = get_disclosure_detail(rc, nm)
-                r = _detail_line(d, '청약률')
-                subs.append((corp, re.sub(r'.*청약률:\s*', '', r) if r else ''))
-            elif '유상증자결정' in nm and '정정' not in nm:
-                # 금액 없이 이름만 나가 규모를 알 수 없었다(하이브 10-27) — 조달금액·방식을 붙인다
-                d = get_disclosure_detail(rc, nm)
-                amt = _field(d, '조달금액') or _field(d, '조달')   # 종속회사 서식은 '조달: 타법인취득자금 …'
-                how = _field(d, '방식')
-                tail = ' · '.join(x for x in (amt, how) if x)
-                who = f'{corp}(종속회사)' if '종속회사' in nm else corp
-                misc_increase.append(f'{who} 유상증자' + (f' {tail}' if tail else '결정'))
-            elif lvl != 'urgent' and '정정' not in nm:   # 긴급(공개매수·거래정지)은 위 칸에 이미 있다
-                if label := _gov_label(nm):
-                    gov.setdefault(corp, []).append(label)
+                else:
+                    etc.append(f'{corp} — {_title_label(nm)}')
+            elif kind == 'contract':
+                n_contract += 1
+                if len(contract) < 40:
+                    d = get_disclosure_detail(rc, nm) or ''
+                    contract.append((corp, _contract_amount(d), '자회사' in nm))
+            elif kind == 'gov':
+                gov.setdefault(corp, []).append(_gov_label(nm))
+            else:
+                d = get_disclosure_detail(rc, nm) or '' if kind != 'etc' else ''
+                if kind == 'bond':
+                    where, line = _bond_line(nm, d)
+                    (bond if where == 'bond' else capital).append(f'{corp} {line}')
+                elif kind == 'capital':
+                    capital.append(_capital_line(corp, nm, d))
+                elif kind == 'dividend':
+                    dividend.append(_dividend_line(corp, nm, d))
+                elif kind == 'suit':
+                    suit.append(f'{corp} — {_suit_line(nm, d)}')
+                elif kind == 'news':
+                    news.append(f'{corp} — {_news_line(nm, d)}')
+                elif kind == 'cancel':
+                    who = _field(d, '상대방')
+                    cancel.append(corp + (f' — {who}' if who else ''))
+                elif kind == 'swing':
+                    op = _field(d, '영업이익')
+                    swing.append(corp + (f' 영업이익 {op}' if op else ''))
+                else:
+                    etc.append(f'{corp} — {_short(_title_label(nm))}')
         except Exception:
-            log.debug(f'[다이제스트] enrich 실패: {corp} {nm}')
+            # 원문 해석이 실패해도 공시가 있었다는 사실은 남긴다
+            log.warning(f'[다이제스트] 원문 해석 실패, 제목만 실음: {corp} {nm}')
+            etc.append(f'{corp} — {_short(_title_label(nm))}')
 
     now = datetime.datetime.combine(day, datetime.time()) if day else datetime.datetime.now(_KST)
     head = (f"🌆 <b>오늘의 공시 요약</b> · {now.month}월 {now.day}일({_WD[now.weekday()]})\n"
@@ -441,27 +643,36 @@ def generate(sb=None, day: datetime.date = None) -> str:
         lines = ['🤝 <b>공급계약·수주</b>']
         for corp, a in rows[:8]:
             lines.append(f'• {corp}: {a}' if a else f'• {corp}')
-        if len(rows) > 8:
-            lines.append(f'• 외 {len(rows) - 8}건')
+        more = len(rows) - 8 + (n_contract - len(contract))
+        if more > 0:
+            lines.append(f'• 외 {more}건')
         blocks.append('\n'.join(lines))
 
-    if subs or misc_increase:
-        lines = ['💰 <b>증자·청약</b>']
-        for corp, r in subs:
-            over = ' (초과청약)' if re.match(r'1[0-9][0-9]', r or '') else ''
-            lines.append(f'• {corp} 청약률 {r}{over}' if r else f'• {corp} 청약결과')
-        for x in misc_increase:
-            lines.append(f'• {x}')
-        blocks.append('\n'.join(lines))
-
+    if cancel:
+        blocks.append(_listing('✂️ <b>공급계약 해지</b> (상대방)', cancel))
+    if news:
+        blocks.append(_listing('📌 <b>기술수출·임상·주요 경영사항</b>', news))
+    if capital:
+        blocks.append(_listing('💰 <b>증자·청약</b>', capital))
+    if bond:
+        blocks.append(_listing('🧾 <b>전환사채 등 사채</b>', bond))
     if gov:
-        lines = ['🔄 <b>지배구조·주주환원</b>']
-        for corp, labels in list(gov.items())[:8]:       # 회사마다 한 줄
-            lines.append(f'• {corp} {", ".join(dict.fromkeys(labels))}')
-        blocks.append('\n'.join(lines))
+        blocks.append(_listing('🔄 <b>지배구조·사업재편·주주환원</b>',       # 회사마다 한 줄
+                               [f'{c} {", ".join(dict.fromkeys(labels))}' for c, labels in gov.items()], unit='곳'))
+    if dividend:
+        blocks.append(_listing('💵 <b>배당</b>', dividend, unit='곳'))
+    if swing:
+        blocks.append(_listing('📈 <b>매출·손익 30% 이상 변동</b>', swing, unit='곳'))
+    if suit:
+        blocks.append(_listing('⚖️ <b>소송</b>', suit))
+    if etc:
+        blocks.append(_listing('🗂 <b>그 밖의 주요 공시</b>', etc))
 
+    out = [f'{k} {n}건' for k, n in sorted(left_out.items(), key=lambda x: -x[1])]
     if n_skip:
-        blocks.append(f'<i>※ 잡공시(지분보고·소유상황 등) {n_skip}건 제외 · 상세는 종목 채널</i>')
+        out.append(f'지분보고 등 {n_skip}건')
+    if out:
+        blocks.append(f'<i>※ 뺀 공시: {" · ".join(out)} — 자세한 내용은 종목방</i>')
 
     return '\n\n'.join(blocks)
 
