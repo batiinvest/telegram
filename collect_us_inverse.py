@@ -32,6 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
 from db_utils import prune_snapshot
+import us_gap
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ def fetch_prices(start=DATA_START, now_utc=None):
     px = px[REQUIRED]
     while len(px) and px.iloc[-1].isna().any():   # 야후가 늦게 채우는 마지막 날
         px = px.iloc[:-1]
-    return px
+    return us_gap.fill(px, label='미국인버스')            # 야후가 하루를 통째로 빠뜨린 날
 
 
 def compute(prices, now_utc=None) -> dict:

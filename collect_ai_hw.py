@@ -40,6 +40,7 @@ load_dotenv()
 from logger_config import get_logger
 from db_client import get_supabase_client
 from db_utils import prune_snapshot
+import us_gap
 
 log = get_logger(__name__)
 
@@ -104,7 +105,7 @@ def fetch_prices(now_utc=None):
         cols = [t for t in tickers if (t.endswith(suffix) if suffix else '.' not in t) and t in prices.columns]
         if key in prices.index and cols:
             prices.loc[key, cols] = np.nan
-    prices = prices.dropna(how='all')
+    prices = us_gap.fill(prices.dropna(how='all').sort_index(), label='AI하드웨어')   # 야후가 빠뜨린 미국 거래일(한국 · 일본 · 대만은 안 봄)
     prices = prices.rename(columns={t: n for n, t, _ in STOCKS}).sort_index()
     return prices[[n for n, _, _ in STOCKS if n in prices.columns]]
 

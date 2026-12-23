@@ -16,6 +16,7 @@ log = get_logger(__name__)
 
 import time
 from datetime import date, datetime, timedelta, timezone
+import us_gap
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -348,7 +349,7 @@ def fetch_us_sectors() -> tuple:
     try:
         df = yf.download(syms, period="5d", interval="1d",
                          auto_adjust=False, progress=False, threads=True)
-        closes = df["Close"]
+        closes = us_gap.fill(df["Close"], adjusted=False, label='미국섹터', alert=False)   # 하루가 빠지면 '간밤 등락'이 이틀치가 된다
     except Exception as e:
         log.warning(f"[미국섹터] yf.download 실패: {e}")
         return {}, None

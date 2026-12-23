@@ -47,6 +47,7 @@ load_dotenv()
 from logger_config import get_logger
 from db_client import get_supabase_client
 from db_utils import prune_snapshot
+import us_gap
 
 log = get_logger(__name__)
 
@@ -115,7 +116,7 @@ def fetch_prices(now_utc=None):
     ny = (now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/New_York'))
     if len(data) and data.index[-1].date() == ny.date() and (ny.hour, ny.minute) < NY_CLOSE:
         data = data.iloc[:-1]
-    return data.dropna(how='all')
+    return us_gap.fill(data.dropna(how='all'), label='미국ETF')   # 야후가 하루를 통째로 빠뜨린 날
 
 
 def sortino_from_returns(ret, mar=0.0, periods_per_year=252):

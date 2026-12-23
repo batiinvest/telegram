@@ -29,6 +29,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
 from db_utils import prune_snapshot
+import us_gap
 
 log = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ def fetch_prices(start=DATA_START, now_utc=None):
     if len(px) and px.index[-1].date() == et.date() and (et.hour, et.minute) < (16, 15):
         px = px.iloc[:-1]
     cols = [c for c in ETFS if c in px.columns]
-    return px[cols]
+    return us_gap.fill(px[cols], label='미국월간')         # 야후가 하루를 통째로 빠뜨린 날 — 아래 ffill이 전날 값으로 메우기 전에
 
 
 def compute(raw) -> dict:

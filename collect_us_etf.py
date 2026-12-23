@@ -11,6 +11,7 @@ collect_us_etf.py — 미국 산업별 ETF 수집 → us_market 테이블 저장
 import time, argparse
 from datetime import date, timedelta
 from collect_utils import batch_upsert
+import us_gap
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -37,26 +38,33 @@ except Exception as e:
 # 2026-07-11 제거 — 테이블과 드리프트해 혼동만 유발.
 
 # ── 데이터 수집 ──────────────────────────────────────────────────
-def fetch_history(ticker: str, days: int = 10):
-    """yfinance에서 최근 N일 히스토리 반환 → {date_str: (close, chg_pct)}"""
+def fetch_closes(ticker: str, days: int = 10):
+    """yfinance에서 최근 N일 수정 종가 → Series(날짜, 시간대 없음). 못 받으면 None."""
     try:
         t = yf.Ticker(ticker)
         hist = t.history(period=f'{days + 10}d')
         if hist.empty:
-            return {}
+            return None
         closes = hist['Close'].dropna()
-        result = {}
-        dates = list(closes.index)
-        for i in range(1, len(dates)):
-            cur  = float(closes.iloc[i])
-            prev = float(closes.iloc[i-1])
-            d    = dates[i].strftime('%Y-%m-%d')
-            chg  = round((cur - prev) / prev * 100, 4) if prev else None
-            result[d] = (round(cur, 4), chg)
-        return result
+        closes.index = closes.index.tz_localize(None).normalize()
+        return closes
     except Exception as e:
         log.warning(f"[{ticker}] 조회 실패: {e}")
-        return {}
+        return None
+
+
+def daily_changes(closes) -> dict:
+    """종가 Series → {date_str: (close, chg_pct)}. 첫날은 전일이 없어 뺀다."""
+    closes = closes.dropna()
+    result = {}
+    dates = list(closes.index)
+    for i in range(1, len(dates)):
+        cur  = float(closes.iloc[i])
+        prev = float(closes.iloc[i-1])
+        d    = dates[i].strftime('%Y-%m-%d')
+        chg  = round((cur - prev) / prev * 100, 4) if prev else None
+        result[d] = (round(cur, 4), chg)
+    return result
 
 
 def collect_and_save(days: int = 5):
@@ -86,10 +94,21 @@ def collect_and_save(days: int = 5):
     all_rows = []
     seen = set()
 
+    closes = {}
     for ticker, industries in ticker_industries.items():
         log.info(f"  수집: {ticker} ({', '.join(industries)})")
-        hist = fetch_history(ticker, days=max(days + 5, 15))
-        for d, (close, chg) in hist.items():
+        s = fetch_closes(ticker, days=max(days + 5, 15))
+        if s is not None and len(s):
+            closes[ticker] = s
+        time.sleep(0.5)
+    if closes:
+        # 야후가 하루를 통째로 빠뜨리면 다음 날 등락이 이틀치가 된다 — 다 받은 뒤 한꺼번에 채운다
+        import pandas as pd
+        closes = us_gap.fill(pd.DataFrame(closes).sort_index(), label='미국ETF 등락')
+
+    for ticker in closes:
+        industries = ticker_industries[ticker]
+        for d, (close, chg) in daily_changes(closes[ticker]).items():
             for industry in industries:
                 key = (d, ticker, industry)
                 if key in seen:
@@ -102,7 +121,6 @@ def collect_and_save(days: int = 5):
                     'close':     close,
                     'chg_pct':   chg,
                 })
-        time.sleep(0.5)
 
     if not all_rows:
         log.warning("수집된 데이터 없음")

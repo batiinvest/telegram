@@ -40,6 +40,7 @@ from logger_config import get_logger
 from db_client import get_supabase_client
 from db_utils import fetch_all_pages
 import us_calendar
+import us_gap
 
 log = get_logger(__name__)
 
@@ -85,14 +86,16 @@ def build_rows(close, ny) -> tuple:
     return rows, off
 
 
-def fetch() -> list:
-    """yfinance 종가 → [{base_date, spx, …}] 오름차순. 값이 없는 칸은 None. 미국 휴장일 행은 뺀다."""
+def fetch(known=()) -> list:
+    """yfinance 종가 → [{base_date, spx, …}] 오름차순. 값이 없는 칸은 None. 미국 휴장일 행은 뺀다.
+    known: 이미 저장된 날짜 — 야후가 통째로 빠뜨린 날이라도 저장된 값이 있으면 다시 채우지 않는다."""
     import yfinance as yf
 
     raw = yf.download(list(SYMS.values()), start=START, auto_adjust=False, progress=False, threads=False)
     if raw is None or raw.empty:
         raise RuntimeError('yfinance가 빈 결과를 돌려줬습니다')
     close = raw['Close'] if getattr(raw.columns, 'nlevels', 1) > 1 else raw
+    close = us_gap.fill(close, adjusted=False, label='미국지수', skip=known)
     rows, off = build_rows(close, datetime.now(ZoneInfo('America/New_York')))
     if off:
         log.info(f"[미국지수] 미국 휴장일 행 {len(off)}일 버림(^VIX 연장 거래 봉): {', '.join(off[-3:])}")
@@ -110,6 +113,11 @@ def _same(a, b) -> bool:
     return abs(float(a) - float(b)) < 1e-6
 
 
+def keep_stored(rows: list, have: dict) -> list:
+    """야후가 비운 칸은 저장된 값을 지킨다 — 어제 받은 종가를 빈 값으로 덮어쓰지 않게(2026-12-22가 하루 뒤 전 종목 null)."""
+    return [{**r, **{c: have[r['base_date']].get(c) for c in SYMS if r[c] is None}} if r['base_date'] in have else r for r in rows]
+
+
 def changed_rows(rows: list, have: dict) -> list:
     """저장된 값과 다른 날만."""
     return [r for r in rows
@@ -122,11 +130,11 @@ def run(dry: bool = False) -> dict:
     if not dry and not has:
         log.warning(f'[미국지수] {TABLE} 테이블 없음 — sql/us_indicators.sql을 먼저 실행하세요 (건너뜀)')
         return {'last': None, 'rows': 0, 'written': 0, 'skipped': 'no_table'}
-    rows = fetch()
     have = {}
     if has:
         have = {r['base_date']: r for r in fetch_all_pages(
             sb.table(TABLE).select('base_date,' + ','.join(SYMS)).order('base_date'))}
+    rows = keep_stored(fetch(known=have), have)
     todo = changed_rows(rows, have)
     if todo and not dry:
         for i in range(0, len(todo), 500):
