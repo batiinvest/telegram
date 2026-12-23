@@ -597,9 +597,12 @@ def filter_new_high_adjusted(rows: list[dict], today: date) -> list[dict]:
     통과 종목엔 일봉을 '_adj_bars'로 붙여 연속 배지(annotate_new_high_streaks)가 재사용한다.
     """
     today_s = today.isoformat()
-    kept, dropped, failed = [], [], []
+    kept, dropped, failed, first_day = [], [], [], []
     for r in rows:
         bars = _adjusted_daily_bars(r['code'], today)
+        if bars is not None and not bars:
+            first_day.append(r['name'])   # 오늘이 상장 첫날 — 견줄 이전 고가가 없어 공모가보다 오르기만 하면 '신고가'가 된다
+            continue
         prior_high, prior_low = _prior_52w(bars, today_s) if bars else (None, None)
         if prior_high is None:
             failed.append(r['name'])
@@ -616,6 +619,8 @@ def filter_new_high_adjusted(rows: list[dict], today: date) -> list[dict]:
             dropped.append(f"{r['name']}({r['d52_high']:,}≤{prior_high:,})")
     if dropped:
         logging.info(f"[신고가] 수정주가 기준 신고가 아님 {len(dropped)}개 제외: {', '.join(dropped)}")
+    if first_day:
+        logging.info(f"[신고가] 상장 첫날이라 제외 {len(first_day)}개: {', '.join(first_day)}")
     if failed:
         logging.warning(f"[신고가] 수정주가 조회 실패 {len(failed)}개 — 원주가 판정 유지: {', '.join(failed)}")
     return kept

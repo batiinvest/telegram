@@ -286,7 +286,7 @@ def _resolve_corp(code: str):
 
 def _handle_fill_corp_code(sb, payload):
     """종목 관리 '+추가'로 넣은 행의 비어 있는 corp_code(와 market)를 채운다.
-    브라우저엔 DART 키가 없어 못 넣고, 주간 상장사 동기화는 KONEX를 건너뛰어
+    브라우저엔 DART 키가 없어 못 넣고, 상장사 동기화는 KONEX를 건너뛰어
     KONEX 종목은 끝내 비어 재무·공시 저장에서 빠졌다(10-12 엔솔바이오사이언스).
     이미 있는 값은 덮어쓰지 않는다."""
     cid = payload.get('company_id')

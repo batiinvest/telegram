@@ -40,7 +40,9 @@ except ImportError as _ie:
 
 @_job()
 def job_sync_listed_companies():
-    """토요일 새벽 1시 — 코스피+코스닥 전체 상장사 동기화 (신규/사명변경/상폐)"""
+    """매일 09:10 — 코스피+코스닥 전체 상장사 동기화 (신규/사명변경/상폐), 약 30초.
+    새로 상장한 종목은 첫 며칠에 거래가 몰리는데 토요일 주 1회라 최대 엿새 빠졌다 → 매일(2026-12-23 사용자 결정).
+    그날 상장분이 15:45 마감 수집부터 들어오게 아침에 돈다. 실패하면 평일 19:25 재처리, 그다음은 다음 날 09:10."""
     if not _COLLECTOR_OK:
         logging.warning("collect_listed_companies.py 없음 — 스킵")
         return
@@ -49,44 +51,27 @@ def job_sync_listed_companies():
         res = run_sync_companies() or {}
         logging.info("🏢 [상장사동기화] 완료")
         # 상폐는 되돌릴 일이 생길 수 있어 종목명을 알림에 남긴다(로그만 보면 놓친다)
-        gone = res.get("deactivated") or []
-        msg = f"[상장사동기화] 완료 — 신규 {res.get('inserted', 0)} · 갱신 {res.get('updated', 0)}"
+        new, renamed, gone = (res.get(k) or [] for k in ("new", "renamed", "deactivated"))
+        parts = []
+        if new:
+            parts.append(f"신규 {len(new)}종목: " + _some(f"{n}({c})" for n, c in new))
+        if renamed:
+            parts.append(f"이름 바뀜 {len(renamed)}종목: " + _some(f"{a}→{b}" for a, b in renamed))
         if gone:
-            names = ", ".join(f"{n}({c})" for n, c in gone[:10])
-            msg += f" · 상폐 {len(gone)}종목 비활성화: {names}"
-            if len(gone) > 10:
-                msg += f" 외 {len(gone) - 10}종목"
-        _log_notice("system", msg)
+            parts.append(f"상폐 {len(gone)}종목 비활성화: " + _some(f"{n}({c})" for n, c in gone))
+        if parts:   # 매일 도니 달라진 것이 있는 날만 기록에 남긴다
+            _log_notice("system", "[상장사동기화] " + " · ".join(parts))
     except Exception as e:
         if is_dart_maintenance(e):
-            # 토요일 새벽 DART 점검이 잦다(08-29·10-10). 그대로 두면 상장·상폐 반영이 한 주 밀려
-            # 일요일 01:00 job_sync_listed_catchup이 한 번 더 돌린다.
-            nxt = "일요일 01:00 재시도" if datetime.date.today().weekday() == 5 else "다음 토요일 재시도"
-            e = f"DART 점검(800) — corp_code 목록 못 받음, {nxt} ({e})"
+            e = f"DART 점검(800) — corp_code 목록 못 받음, 저녁 재처리나 다음 날 09:10에 다시 시도 ({e})"
         logging.error(f"❌ [상장사동기화] 오류: {e}")
         mark_failed(e)
 
 
-@_job()
-def job_sync_listed_catchup():
-    """일요일 01:00 — 토요일 상장사 동기화가 실패했거나 안 돌았을 때만 다시 돌린다.
-    (토요일 새벽 DART 점검으로 corp_code를 못 받는 일이 있다. 동기화는 upsert라 다시 돌려도 안전.)"""
-    if not _BRIDGE_OK:
-        return
-    sat = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-    try:
-        rows = (_bridge._get_client().table('job_runs').select('ok,finished_at')
-                .eq('run_date', sat).eq('job_name', 'job_sync_listed_companies')
-                .order('finished_at').execute().data or [])
-    except Exception as e:
-        logging.warning(f"[상장사동기화-보충] job_runs 조회 불가 — 스킵: {str(e)[:120]}")
-        mark_failed(e)
-        return
-    if rows and rows[-1]['ok']:
-        logging.info("🏢 [상장사동기화-보충] 토요일 동기화 정상 — 스킵")
-        return
-    logging.info(f"🏢 [상장사동기화-보충] 토요일 동기화 {'실패' if rows else '기록 없음'} → 다시 실행")
-    job_sync_listed_companies()
+def _some(items, limit: int = 10) -> str:
+    """앞 limit개만 쉼표로 잇고 나머지는 '외 N종목'."""
+    items = list(items)
+    return ", ".join(items[:limit]) + (f" 외 {len(items) - limit}종목" if len(items) > limit else "")
 
 
 @_job()
@@ -1686,6 +1671,7 @@ _RETRYABLE_JOBS = {
     'job_cta_us':                   job_cta_us,
     'job_market_summary':           job_market_summary,
     'job_collect_us_etf':           job_collect_us_etf,
+    'job_sync_listed_companies':    job_sync_listed_companies,
     'job_collect_analyst_opinions': job_collect_analyst_opinions,
     'job_collect_credit_balance':   job_collect_credit_balance,
     'job_earnings_stage':           job_earnings_stage,
