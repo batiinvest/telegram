@@ -6,10 +6,11 @@ collect_sector_theme.py — 업종 수급 오실레이터(원본 34개 업종) �
 [묶음] 원본 업종은 업종 ETF의 구성종목(KRX PDF)이다. 30개는 그 ETF 그대로, 4개(로봇 · 화장품 · 의료AI · 보안)는 원본이 손댄 목록(FIXED).
   근거: 원본 「2026.12.22 업종오실레이터」 파일(2026-09-01~12-22, 77거래일)의 업종별 시가총액이 우리 market_data 합계와
   34개 모두 0.01% 안에서 같다(지주사만 하루 0.23%). 9월 엑셀에 있는 10개 업종은 오실레이터도 상관 0.9984~0.9999.
-  다른 점: 원본은 어느 하루(2026-11-02~12-09 사이)의 구성종목을 전 기간에 쓰고, 여기는 ETF가 바뀐 날부터 새 구성으로 더한다.
+  다른 점: 원본의 목록은 어느 하루(2026-11-02~12-09 사이)에 받은 것이고, 여기는 ETF가 바뀌면 그날 새 목록으로 바꾼다.
   원본 엑셀은 창의 첫날부터, 우리 공용 함수는 5일 합이 처음 생기는 날부터 EMA를 시작한다 — 마지막 값은 같고 창 앞쪽만 다르다.
 [계산] 식은 WICS 중분류 업종 수급(collect_sector_flow)과 같은 함수를 쓴다 — 상수를 바꾸면 종목 · 업종 · 여기가 함께 바뀐다.
-  날마다의 합계는 '그날의 구성종목'으로 낸다. 구성이 바뀐 날만 hist에 적어 둔다(정기변경 · 액티브 ETF).
+  원본처럼 '한 목록'을 전 기간에 쓴다 — 날마다 그날의 구성으로 더하면 종목이 들고 난 날 시가총액 선이 가짜로 꺾인다
+  (2026-12-11 생활소비재: 실제 −1.5%인데 −20.1%). 목록이 바뀌면 rebase가 지난 합계까지 새 목록으로 고친다. 바뀐 날은 hist에 적는다.
 [저장] 한 줄(그날)에 날짜별 순매수 · 시가총액 · 오실레이터를 모두 담는다. 다음 날은 앞 줄을 이어받아 최근 SYNC_DAYS일만 다시 더한다
   (수급은 30거래일까지 사후 정산됨). market_data는 120일만 남으므로 앞 줄을 잃으면 그래프가 짧아진다 → KEEP_DAYS 동안 여러 줄을 남긴다.
 [실행] 평일 저녁 수급 정산(job_flow_empty) 뒤.  python3 collect_sector_theme.py [--dry] [--dump FILE]
@@ -32,6 +33,7 @@ TABLE = 'market_snapshot'
 KIND = 'sector_theme'
 KEEP_DAYS = 20
 SYNC_DAYS = 45            # 매일 다시 더하는 범위(달력일) — 수급 정산 30거래일을 덮는다
+LONG_DAYS = 115           # 구성이 바뀐 업종을 market_data로 다시 더하는 범위(달력일) — 120일 보존 안쪽
 MAX_DATES = 210           # 남기는 거래일 — 그림 6개월(약 125일) + 오실레이터 창 77일
 FULL_DAY = 0.9            # 그날 행 수가 최대의 이 비율 이상이어야 전 종목이 저장된 날로 본다
 STALE_DAYS = 14           # 구성종목을 이보다 오래 새로 못 받으면 실패로 알린다
@@ -48,7 +50,7 @@ THEMES = [
     ('코스닥바이오', '261070'), ('보안', ''),
 ]
 # 원본이 ETF 구성에서 종목을 손으로 빼거나 넣은 업종 — ETF를 따라가지 않고 원본과 같은 목록을 쓴다 {업종: (설명, [코드])}.
-#   2026-12-22 원본 파일의 날짜별 시가총액이 0.01% 안에서 맞는 조합으로 찾았다. 원본 목록이 바뀌면 여기만 고친다(고친 날부터 새 목록으로 더한다).
+#   2026-12-22 원본 파일의 날짜별 시가총액이 0.01% 안에서 맞는 조합으로 찾았다. 원본 목록이 바뀌면 여기만 고친다(다음 실행 때 지난 합계까지 새 목록으로 바뀐다).
 FIXED = {
     '로봇': ('KODEX 로봇액티브에서 삼성전자 제외', ['000660', '005380', '011070', '012330', '018260', '030200', '030530', '035420', '035720', '054950', '056080', '058610',
         '060280', '064350', '066570', '090460', '098460', '108490', '160190', '267250', '277810', '307950', '348340', '388720',
@@ -103,28 +105,31 @@ def add_comp(hist: list, day: str, codes: list) -> list:
     return hist
 
 
-def comp_at(hist: list, day: str) -> list:
-    """그날 쓰이던 구성 — 이력의 첫날보다 앞이면 첫 구성."""
-    cur = hist[0][1] if hist else []
-    for d, codes in hist:
-        if d > day:
-            break
-        cur = codes
-    return cur
-
-
 # ── 합계 ──────────────────────────────────────────────────────────────────────
 
+def _weeks(since: str, until: str) -> list:
+    """since부터 until까지 7일씩 [(첫날, 다음 첫날)] — 마지막은 끝을 두지 않는다(None)."""
+    a, end, out = date.fromisoformat(since), date.fromisoformat(until), []
+    while a <= end:
+        out.append((a.isoformat(), (a + timedelta(days=7)).isoformat()))
+        a += timedelta(days=7)
+    return out[:-1] + [(out[-1][0], None)]
+
+
 def _load(codes: list, since: str) -> list:
+    """market_data 행 — 150종목 × 한 주(최대 750행)씩 한 쪽에 받는다. 긴 구간을 한 번에 넘기면 뒤쪽 페이지가 시간 초과로 끊긴다(57014)."""
     from collect_flow_empty import _thread_client
 
-    def page(chunk):
-        return fetch_all_pages(_thread_client().table('market_data')
-                               .select('stock_code,base_date,price,market_cap,foreign_net_buy,institution_net_buy')
-                               .in_('stock_code', chunk).gte('base_date', since).order('base_date').order('stock_code'))
+    def page(job):
+        chunk, (a, b) = job
+        q = (_thread_client().table('market_data')
+             .select('stock_code,base_date,price,market_cap,foreign_net_buy,institution_net_buy')
+             .in_('stock_code', chunk).gte('base_date', a))
+        return fetch_all_pages((q.lt('base_date', b) if b else q).order('base_date').order('stock_code'))
+    weeks = _weeks(since, max(since, date.today().isoformat()))
     rows = []
     with ThreadPoolExecutor(3) as ex:
-        for part in ex.map(page, [codes[i:i + 150] for i in range(0, len(codes), 150)]):
+        for part in ex.map(page, [(codes[i:i + 150], w) for w in weeks for i in range(0, len(codes), 150)]):
             rows += part
     return rows
 
@@ -139,14 +144,14 @@ def full_days(rows: list) -> list:
     return sorted(d for d, c in n.items() if c >= top * FULL_DAY)
 
 
-def aggregate(rows: list, hist: dict) -> dict:
-    """market_data 행 · {업종: 구성 이력} → {업종: {날짜: [순매수(원), 수급 있는 시총, 시총]}} — 날마다 그날의 구성으로 더한다."""
+def aggregate(rows: list, comp: dict, days: list) -> dict:
+    """market_data 행 · {업종: [코드]} → {업종: {날짜: [순매수(원), 수급 있는 시총, 시총]}} — 모든 날을 같은 구성으로 더한다."""
     at = {(r['stock_code'], r['base_date']): r for r in rows if r.get('price') and r.get('market_cap')}
-    out = {name: {} for name in hist}
-    for d in full_days(rows):
-        for name, h in hist.items():
+    out = {name: {} for name in comp}
+    for d in days:
+        for name, codes in comp.items():
             net = capf = cap = 0
-            for c in comp_at(h, d):
+            for c in codes:
                 r = at.get((c, d))
                 if not r:
                     continue
@@ -157,6 +162,62 @@ def aggregate(rows: list, hist: dict) -> dict:
                     capf += r['market_cap']
             if cap:
                 out[name][d] = [net, capf, cap]
+    return out
+
+
+# ── 구성이 바뀐 업종 — 지난 합계도 새 구성으로 ────────────────────────────────
+
+def _older(shares: dict, first: str, until: str) -> dict:
+    """{코드: {날짜: (순매수(원)|None, 시총)}} — market_data에 없는 first~until(앞날까지)을 KIS 종목별 일별 수급으로.
+    시총 = shares(그 무렵 상장주식수) × 그날 종가. 상장 전 날은 비고, 응답을 못 받으면 예외."""
+    from collect_flow_empty import _fetch_daily_raw
+    from managers import safe_int
+
+    def walk(code):
+        got, anchor = {}, (date.fromisoformat(until) - timedelta(days=1)).isoformat()
+        for _ in range(12):                                       # 안전장치 — 30거래일씩, 210거래일이면 5회 안팎
+            part = _fetch_daily_raw(code, anchor.replace('-', ''), strict=True) if anchor >= first else {}
+            if not part:
+                break
+            for d, r in part.items():
+                px = safe_int(r.get('stck_clpr'))
+                f, o = (str(r.get(k) or '').strip() for k in ('frgn_ntby_qty', 'orgn_ntby_qty'))
+                if px and d >= first:
+                    got[d] = ((safe_int(f) + safe_int(o)) * px if f or o else None, shares[code] * px)
+            anchor = (date.fromisoformat(min(part)) - timedelta(days=1)).isoformat()
+        return code, got
+    with ThreadPoolExecutor(3) as ex:
+        return dict(ex.map(walk, sorted(shares)))
+
+
+def rebase(past: dict, used: dict, now: dict, today: str) -> dict:
+    """구성이 used → now로 바뀐 업종들의 지난 합계를 now로 고쳐 {업종: {날짜: [...]}}로 돌려준다.
+
+    최근 LONG_DAYS는 market_data로 새로 더하고, 그 앞은 들고 난 종목만 KIS로 받아 더하고 뺀다(전 종목을 다시 받지 않는다)."""
+    dates = sorted({d for n in now for d in past[n]})
+    since = (date.fromisoformat(today) - timedelta(days=LONG_DAYS)).isoformat()
+    mid = [d for d in dates if d >= since]
+    rows = _load(sorted({c for n in now for c in (*used[n], *now[n])}), since)
+    out = aggregate(rows, now, mid)
+    moved, shares = {c for n in now for c in set(used[n]) ^ set(now[n])}, {}
+    for r in rows:                                                # 첫 며칠에 시세가 없는 종목은 그 뒤에 상장 — 앞날 자료가 없다
+        if r['stock_code'] in moved and mid[0] <= r['base_date'] <= mid[:5][-1] and r.get('price') and r.get('market_cap'):
+            shares.setdefault(r['stock_code'], r['market_cap'] / r['price'])
+    old = _older(shares, dates[0], mid[0]) if dates[0] < mid[0] else {}
+    for n in now:
+        signs = [(c, 1) for c in set(now[n]) - set(used[n])] + [(c, -1) for c in set(used[n]) - set(now[n])]
+        for d, (net, capf, cap) in past[n].items():
+            if d >= mid[0]:
+                continue
+            for c, s in signs:
+                v = old.get(c, {}).get(d)
+                if v:
+                    cap += s * v[1]
+                    if v[0] is not None:
+                        net, capf = net + s * v[0], capf + s * v[1]
+            if cap > 0:
+                out[n][d] = [net, capf, cap]
+    log.info(f"[업종수급 34] 구성이 바뀐 {len(now)}개 업종의 지난 합계를 새 구성으로 고침 — {', '.join(now)} (들고 난 종목 {len(moved)}개)")
     return out
 
 
@@ -225,6 +286,7 @@ def run(dry: bool = False, days: int = SYNC_DAYS, seed: dict | None = None) -> d
     past, hist, names = unpack(before)
     for name, s in (seed or {}).items():
         past[name], hist[name] = s['net'], s['hist']
+    saved = {name: h[-1][1] for name, h in hist.items() if h}     # 지난 합계를 낸 구성
     today = sb.table('fear_greed_daily').select('base_date').order('base_date', desc=True).limit(1).execute().data[0]['base_date']
     err = None
     try:
@@ -239,17 +301,27 @@ def run(dry: bool = False, days: int = SYNC_DAYS, seed: dict | None = None) -> d
         raise RuntimeError(f'구성종목이 없습니다: {err}')
     for name, (label, codes) in FIXED.items():
         names[name], hist[name] = label, add_comp(hist.get(name, []), today, codes)
+    now, held = {name: h[-1][1] for name, h in hist.items()}, None
+    changed = [n for n in now if past.get(n) and set(saved.get(n, now[n])) != set(now[n])]
+    if changed:
+        try:
+            past.update(rebase(past, saved, {n: now[n] for n in changed}, today))
+        except Exception as e:                                    # 지난 합계를 못 고치면 앞 구성을 그대로 쓴다 — 섞으면 선이 가짜로 꺾인다
+            held = e
+            log.warning(f"[업종수급 34] 지난 합계를 고치지 못해 앞 구성을 씁니다({', '.join(changed)}): {e}")
+            for n in changed:
+                now[n] = saved[n]
+                hist[n] = [h for h in hist[n] if h[0] < today] or [[today, saved[n]]]
     since = (date.fromisoformat(today) - timedelta(days=days)).isoformat()
-    codes = sorted({c for h in hist.values() for _, cs in h for c in cs})
-    rows = _load(codes, since)
-    fresh = aggregate(rows, hist)
+    rows = _load(sorted({c for cs in now.values() for c in cs}), since)
+    fresh = aggregate(rows, now, full_days(rows))
     merged = {name: {**past.get(name, {}), **fresh[name]} for name in hist}
     last = max(r['base_date'] for r in rows)
     info = {r['code']: r['name'] for r in fetch_all_pages(sb.table('companies').select('code,name').order('code'))}
     stocks = {r['stock_code']: (info.get(r['stock_code'], r['stock_code']), r['market_cap'])
               for r in rows if r['base_date'] == last and r.get('market_cap')}
     p = build(merged, hist, names, stocks)
-    comp_day = p['comp_day'] = today if comp else (before or {}).get('comp_day')
+    comp_day = p['comp_day'] = today if comp and not held else (before or {}).get('comp_day')
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()},
@@ -260,6 +332,8 @@ def run(dry: bool = False, days: int = SYNC_DAYS, seed: dict | None = None) -> d
              + (f" · 가장 높음 {top[0]['name']} {top[0]['osc'][-1]:+.4f}% · 가장 낮음 {top[-1]['name']} {top[-1]['osc'][-1]:+.4f}%" if top else ''))
     if err and (not comp_day or (date.fromisoformat(today) - date.fromisoformat(comp_day)).days > STALE_DAYS):
         raise RuntimeError(f'구성종목을 {comp_day} 뒤로 받지 못했습니다: {err}')
+    if held:                                                      # 저장은 하고 실패로 알린다 — 다시 돌면 이어서 고친다
+        raise RuntimeError(f"구성종목이 바뀐 업종({', '.join(changed)})의 지난 합계를 고치지 못했습니다: {held}")
     return {'date': p['asof'], 'n': p['n'], 'payload': p}
 
 

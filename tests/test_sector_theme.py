@@ -50,23 +50,44 @@ def test_comp_history_keeps_only_changes():
     h = st.add_comp(h, '2026-09-02', ['A', 'B'])
     assert h == [['2026-09-01', ['A', 'B']]]
     h = st.add_comp(h, '2026-09-11', ['B', 'C'])
-    assert st.comp_at(h, '2026-08-01') == ['A', 'B']          # 이력보다 앞 — 첫 구성
-    assert st.comp_at(h, '2026-09-10') == ['A', 'B'] and st.comp_at(h, '2026-09-11') == ['B', 'C']
+    assert h[-1] == ['2026-09-11', ['B', 'C']] and len(h) == 2
     assert st.add_comp(h, '2026-09-11', ['C']) == [['2026-09-01', ['A', 'B']], ['2026-09-11', ['C']]]   # 같은 날 다시 — 덮어씀
     assert st.add_comp(h, '2026-09-12', []) == h               # 받지 못한 날
 
 
-def test_aggregate_uses_composition_of_each_day():
-    rows = [row(c, d, f=10, i=-4) for d in ('2026-09-10', '2026-09-11') for c in 'ABC']
-    out = st.aggregate(rows, {'은행': [['2026-09-01', ['A']], ['2026-09-11', ['A', 'B', 'C', 'X']]]})
-    assert out['은행']['2026-09-10'] == [600, 1_000 * st.EOK, 1_000 * st.EOK]
-    assert out['은행']['2026-09-11'] == [1800, 3_000 * st.EOK, 3_000 * st.EOK]
+def test_load_reads_week_by_week_without_gaps(monkeypatch):
+    import collect_flow_empty as fe
+    w = st._weeks('2026-12-01', '2026-12-17')
+    assert w == [('2026-12-01', '2026-12-08'), ('2026-12-08', '2026-12-15'), ('2026-12-15', None)]
+    assert st._weeks('2026-12-17', '2026-12-17') == [('2026-12-17', None)]
+
+    class Q:
+        def __init__(self): self.a = self.b = self.codes = None
+        def table(self, _): return Q()
+        def select(self, _): return self
+        def in_(self, _, codes): self.codes = codes; return self
+        def gte(self, _, a): self.a = a; return self
+        def lt(self, _, b): self.b = b; return self
+        def order(self, _): return self
+    monkeypatch.setattr(fe, '_thread_client', Q)
+    data = [row(c, d) for d in DAYS for c in ('A', 'B')]
+    monkeypatch.setattr(st, 'fetch_all_pages', lambda q: [r for r in data if r['stock_code'] in q.codes and r['base_date'] >= q.a and (not q.b or r['base_date'] < q.b)])
+    got = st._load(['A', 'B'], '2026-09-05')
+    assert got == [r for r in data if r['base_date'] >= '2026-09-05']              # 빠짐도 겹침도 없이 날짜 순서대로
+
+
+def test_aggregate_uses_one_composition_for_every_day():
+    days = ['2026-09-10', '2026-09-11']
+    rows = [row(c, d, f=10, i=-4) for d in days for c in 'ABC']
+    out = st.aggregate(rows, {'은행': ['A', 'B', 'X']}, days)['은행']
+    assert out == {d: [1200, 2_000 * st.EOK, 2_000 * st.EOK] for d in days}
 
 
 def test_aggregate_separates_stocks_without_flow_and_partial_days():
     rows = [row(c, '2026-09-10') for c in 'ABCDEFGHIJ'] + [row('A', '2026-09-11')]     # 11일은 한 종목만 저장된 날
     rows[1] = row('B', '2026-09-10', f=None, i=None)
-    out = st.aggregate(rows, {'은행': [['2026-09-01', ['A', 'B']]]})['은행']
+    assert st.full_days(rows) == ['2026-09-10']
+    out = st.aggregate(rows, {'은행': ['A', 'B']}, st.full_days(rows))['은행']
     assert list(out) == ['2026-09-10'] and out['2026-09-10'][1:] == [1_000 * st.EOK, 2_000 * st.EOK]
 
 
@@ -144,15 +165,70 @@ def world(monkeypatch):
     sb = FakeSb(prev)
     monkeypatch.setattr(st, 'get_supabase_client', lambda: sb)
     monkeypatch.setattr(st, 'fetch_all_pages', lambda q: [{'code': 'A', 'name': '가'}])
-    monkeypatch.setattr(st, '_load', lambda codes, since: [row(c, DAYS[-1], f=5) for c in codes])
+    monkeypatch.setattr(st, '_load', lambda codes, since: [row(c, d, f=5) for d in DAYS if d >= since for c in codes])
+    monkeypatch.setattr(st, '_older', lambda shares, first, until: {
+        c: {d: (7 * st.EOK, 300 * st.EOK) for d in DAYS if first <= d < until} for c in shares})
     return sb
 
 
-def test_run_adds_today_with_new_composition(world, monkeypatch):
+def test_changed_composition_redraws_whole_history(world, monkeypatch):
     monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A', 'B']}, {'은행': 'KODEX 은행'}))
     p = st.run()['payload']
-    assert p['asof'] == DAYS[-1] == p['comp_day'] and p['themes'][0]['hist'][-1] == [DAYS[-1], ['A', 'B']]
-    assert p['themes'][0]['cap'][-1] == 2000 and [t['name'] for t in p['themes'] if t['fixed']] == ['로봇', '화장품', '의료AI', '보안'] and p['themes'][0]['cap'][-2] == 5000 and len(world.saved) == 1
+    t = p['themes'][0]
+    assert p['asof'] == DAYS[-1] == p['comp_day'] and t['hist'][-1] == [DAYS[-1], ['A', 'B']] and len(world.saved) == 1
+    assert [x['name'] for x in p['themes'] if x['fixed']] == ['로봇', '화장품', '의료AI', '보안']
+    since = (st.date.fromisoformat(DAYS[-1]) - st.timedelta(days=st.LONG_DAYS)).isoformat()
+    old = [i for i, d in enumerate(p['dates']) if d < since]
+    assert old and all(t['cap'][i] == 5300 for i in old)                 # DB에 없는 앞날 — 새 종목 몫만 더함
+    assert set(t['cap'][len(old):]) == {2000}                            # DB에 있는 날 — 두 종목으로 새로 더함(바뀐 날에 꺾이지 않음)
+    assert t['net'][old[0]] == pytest.approx(_days()[p['dates'][old[0]]][0] / st.EOK + 7)
+
+
+def test_rebase_adds_and_removes_only_moved_stocks(monkeypatch):
+    asked = {}
+    monkeypatch.setattr(st, '_load', lambda codes, since: [row(c, d) for d in DAYS if d >= since for c in codes
+                                                          if c != 'N' or d >= DAYS[-10]])      # N은 열흘 전에 상장
+    monkeypatch.setattr(st, '_older', lambda shares, first, until: asked.update(shares) or {
+        'B': {DAYS[0]: (3, 200)}, 'C': {DAYS[0]: (None, 50), DAYS[1]: (4, 999)}})
+    past = {'은행': {d: [10, 1000, 1000] for d in DAYS[:-1]}}
+    past['은행'][DAYS[1]] = [10, 900, 900]
+    out = st.rebase(past, {'은행': ['A', 'B']}, {'은행': ['A', 'C', 'N']}, DAYS[-1])['은행']
+    assert set(asked) == {'B', 'C'} and asked['B'] == 1_000 * st.EOK / 100     # 그 무렵 상장주식수 · 새로 상장한 N은 묻지 않음
+    assert out[DAYS[0]] == [7, 800, 850]                                  # B를 빼고 C(수급 없음)를 더함
+    assert out[DAYS[1]] == [14, 1899, 1899] and out[DAYS[2]] == [10, 1000, 1000]
+    assert set(out) == set(past['은행']) and out[DAYS[-2]][2] == 3_000 * st.EOK
+
+
+def test_older_walks_back_by_kis_pages(monkeypatch):
+    import collect_flow_empty as fe
+    days = [f'2026-05-{d:02d}' for d in range(1, 29)]
+    seen = []
+
+    def page(code, ymd, strict=False):
+        assert strict
+        seen.append(ymd)
+        got = [d for d in days if d.replace('-', '') <= ymd][-10:]
+        return {d: {'stck_clpr': '0' if d < '2026-05-05' else '100', 'frgn_ntby_qty': '3', 'orgn_ntby_qty': '-1'} for d in got}
+    monkeypatch.setattr(fe, '_fetch_daily_raw', page)
+    out = st._older({'A': 7}, '2026-05-03', '2026-05-28')['A']
+    assert min(out) == '2026-05-05' and max(out) == '2026-05-27' and out['2026-05-10'] == (200, 700)   # 상장 전(종가 0)은 비움
+    assert seen == ['20260527', '20260517', '20260507']
+
+
+def test_failed_rebase_keeps_previous_list_and_reports(world, monkeypatch):
+    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A', 'B']}, {}))
+    monkeypatch.setattr(st, '_older', lambda *a: (_ for _ in ()).throw(RuntimeError('KIS 응답 없음')))
+    with pytest.raises(RuntimeError, match='은행'):
+        st.run()
+    p = world.saved[0]['payload']
+    t = p['themes'][0]
+    assert t['hist'] == [['2026-01-01', ['A']]] and t['cap'][-1] == 1000 and p['comp_day'] == DAYS[-2]   # 앞 구성 그대로 — 다음 실행이 이어서 고침
+
+
+def test_unchanged_composition_does_not_rebase(world, monkeypatch):
+    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A']}, {}))
+    monkeypatch.setattr(st, 'rebase', lambda *a: pytest.fail('구성이 그대로인데 다시 더함'))
+    assert st.run()['payload']['themes'][0]['cap'][0] == 5000
 
 
 def test_run_keeps_going_with_last_composition_when_krx_fails(world, monkeypatch):

@@ -531,16 +531,19 @@ def sync_recent(sb, codes: list) -> dict:
             'filled': filled, 'written': written}
 
 
-def _fetch_daily_raw(code: str, ymd: str) -> dict:
+def _fetch_daily_raw(code: str, ymd: str, strict: bool = False) -> dict:
     """FHPTJ04160001 — ymd부터 과거로 30거래일 원자료. {date: output2 행}
 
     ymd는 '오늘 이전'이어야 한다(오늘은 00:00~15:40만 허용 — rt_cd 2 TIME LIMIT,
     내일 이후는 'must be before today'). 휴장일을 주면 직전 거래일부터 돌려준다.
+    strict면 응답을 받지 못했을 때 예외 — 빈 dict가 '상장 전이라 자료 없음'만 뜻하게 한다.
     """
     from managers import kis_auth
     d = kis_auth.call_api(tr_id='FHPTJ04160001', path='quotations/investor-trade-by-stock-daily',
                           code=code, extra_params={'FID_INPUT_DATE_1': ymd, 'FID_ORG_ADJ_PRC': '',
                                                    'FID_ETC_CLS_CODE': ''})
+    if d is None and strict:
+        raise RuntimeError(f'KIS 일별 수급 응답 없음: {code} {ymd}')
     out = {}
     for r in (d or {}).get('output2') or []:
         b = (r.get('stck_bsop_date') or '').strip()
