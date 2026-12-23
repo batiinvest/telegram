@@ -121,6 +121,7 @@ def _get_targets_by_group(group_name: str) -> List[str]:
 # KIS 호출·시세 캐시 — kis_client.py 로 물리 분할 (2026-07). 기존 참조 유지용 재수출.
 from kis_client import _call_kis_api, get_raw_price   # noqa: E402
 import market_close                                    # noqa: E402
+import brief_texts                                     # noqa: E402
 
 
 def _message_price(code: str) -> Optional[Dict[str, Any]]:
@@ -135,6 +136,12 @@ def _price_time(prices: dict, intraday: str = '') -> str:
     if closed := market_close.basis(prices):
         return f"{closed} 기준"
     return f"{datetime.now():%H:%M}{intraday if market_timer.is_market_open() else ''} 기준"
+
+
+def brief_day(prices: dict) -> str:
+    """마감 글 첫 줄 날짜 — 종가면 '12/23', 아직 종가가 아니면 '12/23 18:31 기준'."""
+    closed = market_close.basis(prices)
+    return closed.split()[0] if closed else f"{datetime.now():%m/%d %H:%M} 기준"
 
 # ==========================================
 # ⚡ [Refactor] 배치 작업 공통 실행기 (중복 제거 핵심)
@@ -381,7 +388,8 @@ def get_returns(code: str) -> Dict[str, Any]:
         
         if len(output) >= 2: result["prev_vol"] = int(output[1]['acml_vol'])
         prices = market_close.bar_closes(code, output)
-        
+        result["day"] = output[0].get('stck_bsop_date')     # 수익률의 마지막 거래일(YYYYMMDD)
+
         def calc_ret(days_idx):
             if len(prices) > days_idx:
                 past = prices[days_idx]
@@ -976,13 +984,13 @@ def get_universe_price_map() -> dict:
     return fetch_prices_batch(list(COMPANY_CODES.values()), max_workers=BATCH_WORKERS)
 
 
-def get_market_investor_summary() -> str:
-    """코스피·코스닥 시장 전체 투자자별(개인/외국인/기관) 순매수 대금 — 마감 브리핑용.
+def get_market_investors() -> dict:
+    """코스피·코스닥 시장 전체 투자자별 순매수 대금(원) — 마감 브리핑용.
+    {'day': '12/23', '코스피': {'개인': …, '외국인': …, '기관': …}, '코스닥': {…}}, 한쪽이라도 실패하면 {}.
     KIS FHPTJ04040000 시장별 투자자매매동향(일별). *_ntby_tr_pbmn 단위=백만원,
-    당일분은 장 마감 후 제공되며 휴장일엔 직전 거래일 행이 내려온다(표시 날짜로 구분)."""
-    from format_utils import fmt_net
+    당일분은 장 마감 후 제공되며 휴장일엔 직전 거래일 행이 내려온다(day로 구분)."""
     today = datetime.now().strftime("%Y%m%d")
-    lines, label_date = [], None
+    rows, label_date = {}, today
     for name, iscd, iscd1 in (("코스피", "0001", "KSP"), ("코스닥", "1001", "KSQ")):
         data = _call_kis_api(
             tr_id="FHPTJ04040000",
@@ -997,28 +1005,39 @@ def get_market_investor_summary() -> str:
             })
         out = (data or {}).get('output') or []
         if not out:
-            return ""          # 한쪽이라도 실패하면 섹션 통째로 생략
+            return {}          # 한쪽이라도 실패하면 섹션 통째로 생략
         row = out[0]
         try:
-            prsn, frgn, orgn = (int(row[k]) for k in
-                                ('prsn_ntby_tr_pbmn', 'frgn_ntby_tr_pbmn', 'orgn_ntby_tr_pbmn'))
+            rows[name] = {who: int(row[k]) * 1_000_000 for who, k in
+                          (('개인', 'prsn_ntby_tr_pbmn'), ('외국인', 'frgn_ntby_tr_pbmn'), ('기관', 'orgn_ntby_tr_pbmn'))}
         except (KeyError, ValueError, TypeError):
-            return ""
+            return {}
         label_date = row.get('stck_bsop_date') or label_date
-        lines.append(f"<b>{name}</b> 개인 {fmt_net(prsn)} · 외국인 {fmt_net(frgn)} · 기관 {fmt_net(orgn)}")
-    date_tag = f" ({label_date[4:6]}/{label_date[6:8]})" if label_date else ""
-    return "💰 <b>[투자자별 순매수]</b>" + date_tag + "\n" + "\n".join(lines)
+    if not any(v for r in rows.values() for v in r.values()):
+        return {}              # 장 시작 전에는 오늘 행이 모두 0으로 온다
+    return {'day': f"{label_date[4:6]}/{label_date[6:8]}", **rows}
 
 
-def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
-                          section: str = "all") -> str:
-    """section='all'(기본) 지수+시장폭+섹터 랭킹 / 'index' 지수+시장폭만 / 'sector' 섹터 랭킹만.
-    마감 브리핑을 시황·관심종목 2개 메시지로 나누면서 추가 — 섹터 랭킹은 관심종목
-    평균이라 관심종목 메시지로 간다. 점심 브리핑·명령어는 'all' 그대로.
+def _sector_codes() -> Dict[str, List[str]]:
+    """섹터 → 종목코드(중복 제거)."""
+    return {ind: list(dict.fromkeys(COMPANY_CODES[n] for names in subs.values() for n in names if n in COMPANY_CODES))
+            for ind, subs in INDUSTRY_HIERARCHY.items()}
 
-    섹터 등락률 = 종목마다 같은 비중으로 평균(2026-12-22). 예전엔 시총가중이라 같은 날 '로봇'이
-    여기선 +11.49%, 산업방 마감 브리핑에선 +2.9%로 나갔다 — 20종목 중 현대자동차(+16%) 하나가 만든
-    숫자였다. 앱·오늘의 판단·산업 브리핑·주간 결산이 모두 같은 비중이라 그쪽에 맞춘다."""
+
+def get_sector_rates(price_map: dict) -> list:
+    """[(섹터, 등락률)] 큰 순 — 종목마다 같은 비중으로 평균(2026-12-22).
+    예전엔 시총가중이라 같은 날 '로봇'이 여기선 +11.49%, 산업방 마감 브리핑에선 +2.9%로 나갔다 — 20종목 중
+    현대자동차(+16%) 하나가 만든 숫자였다. 앱·오늘의 판단·산업 브리핑·주간 결산이 모두 같은 비중이라 그쪽에 맞춘다."""
+    out = []
+    for ind, codes in _sector_codes().items():
+        rates = [safe_float(price_map[c].get('prdy_ctrt')) for c in codes if c in price_map]
+        if rates:
+            out.append((ind, sum(rates) / len(rates)))
+    return sorted(out, key=lambda x: x[1], reverse=True)
+
+
+def get_market_scoreboard(shared_prices: dict = None) -> str:
+    """지수 + 섹터 랭킹 — 점심 브리핑·/시황용. 마감 브리핑은 brief_texts가 따로 엮는다."""
     if not INDUSTRY_HIERARCHY: return "⚠️ 산업 분류 데이터가 없습니다."
 
     from format_utils import fmt_change_pct
@@ -1028,89 +1047,43 @@ def get_market_scoreboard(shared_prices: dict = None, breadth: str = None,
         icon = "🔴" if r > 0 else "🔵" if r < 0 else "➖"
         return f"<b>{name}</b> {p:,.2f} ({icon}{fmt_change_pct(r)})"
 
-    # 1. 지수 조회 — 섹터 전용 호출은 지수를 쓰지 않으므로 KIS 2콜 생략
-    if section == "sector":
-        market_summary = ""
-    else:
-        kospi = get_index_status("0001")
-        kosdaq = get_index_status("1001")
-        market_summary = (
-            f"📊 <b>[지수]</b>\n"
-            f"{fmt_idx(kospi, '코스피')}\n"     # 둘뿐이라 번호(1. 2.)는 뺌
-            f"{fmt_idx(kosdaq, '코스닥')}\n"
-        )
-
-    _breadth = f"{breadth}\n" if breadth else ""
-    _title = "🔭 <b>[바티인베스트 시장 전광판]</b>\n"
-
-    def _head(prices):
-        return f"({_price_time(prices, ' 장중 추정')})\n════════════\n"
-
-    if section == "index":
-        return f"{_title}{_head(shared_prices)}{market_summary}{_breadth}".rstrip("\n")
-
-    # 2. 섹터별 평균 수익률 계산
-    all_target_codes = []
-    sector_map = {} 
-
-    for ind_name, sub_sectors in INDUSTRY_HIERARCHY.items():
-        codes_in_sector = []
-        for names in sub_sectors.values():
-            for name in names:
-                if name in COMPANY_CODES:
-                    code = COMPANY_CODES[name]
-                    codes_in_sector.append(code)
-                    all_target_codes.append(code)
-        sector_map[ind_name] = codes_in_sector
-
-    # 병렬 시세 조회 (Batch Fetch)
-    price_map = shared_prices if shared_prices is not None else fetch_prices_batch(all_target_codes, max_workers=BATCH_WORKERS)
-    sector_data = []
-    
-    for ind_name, codes in sector_map.items():
-        if not codes: continue
-        rates = [safe_float(price_map[c].get('prdy_ctrt')) for c in dict.fromkeys(codes) if c in price_map]
-        if rates:
-            sector_data.append({"name": ind_name, "rate": sum(rates) / len(rates)})
-
+    price_map = shared_prices if shared_prices is not None else fetch_prices_batch(
+        list(dict.fromkeys(c for codes in _sector_codes().values() for c in codes)), max_workers=BATCH_WORKERS)
+    sector_data = get_sector_rates(price_map)
     if not sector_data: return "❌ 전광판 데이터를 집계하지 못했습니다."
 
-    sector_data.sort(key=lambda x: x['rate'], reverse=True)
-
-    if section == "sector":
-        msg = f"🏭 <b>[섹터 랭킹]</b>\n{_head(price_map)}"
-    else:
-        msg = (
-            f"{_title}{_head(price_map)}"
-            f"{market_summary}"
-            f"{_breadth}"
-            f"════════════\n"
-            f"🏭 <b>[섹터 랭킹]</b>\n"
-        )
-
-    for i, sec in enumerate(sector_data):
-        rank = i + 1
-        r_icon = '🔴' if sec['rate'] > 0 else '🔵' if sec['rate'] < 0 else '➖'
-        msg += f"{rank}. <b>{sec['name']}</b> {r_icon} {fmt_change_pct(sec['rate'])}\n"
+    msg = (
+        f"🔭 <b>[바티인베스트 시장 전광판]</b>\n"
+        f"({_price_time(price_map, ' 장중 추정')})\n════════════\n"
+        f"📊 <b>[지수]</b>\n"
+        f"{fmt_idx(get_index_status('0001'), '코스피')}\n"     # 둘뿐이라 번호(1. 2.)는 뺌
+        f"{fmt_idx(get_index_status('1001'), '코스닥')}\n"
+        f"════════════\n"
+        f"🏭 <b>[섹터 랭킹]</b>\n"
+    )
+    for rank, (name, rate) in enumerate(sector_data, 1):
+        r_icon = '🔴' if rate > 0 else '🔵' if rate < 0 else '➖'
+        msg += f"{rank}. <b>{name}</b> {r_icon} {fmt_change_pct(rate)}\n"
 
     # 예전엔 끝에 'Tip: 상세 분석은 각 산업방에서 /업황 또는 /자금'이 점심·마감 매일 2회 붙었다 — 반복 문구라 뺌(10-28)
     msg += "════════════"
     return msg
 
-def get_universe_ranking(shared_prices: dict = None, tag_map: dict = None) -> str:
+
+def get_universe_rates(price_map: dict) -> list:
+    """관심종목 [(코드, 이름, 등락률)]."""
+    names = {v: k for k, v in COMPANY_CODES.items()}
+    return [(c, names.get(c, c), safe_float(d.get('prdy_ctrt'))) for c, d in price_map.items()]
+
+
+def get_universe_ranking(shared_prices: dict = None) -> str:
+    """급등·급락 5종목씩 — 점심 브리핑·명령어용."""
     if not COMPANY_CODES: return "⚠️ 관리 중인 종목 데이터가 없습니다."
 
     all_codes = list(COMPANY_CODES.values())
     price_map = shared_prices if shared_prices is not None else fetch_prices_batch(all_codes, max_workers=BATCH_WORKERS)
     
-    ranking_data = []
-    code_to_name = {v: k for k, v in COMPANY_CODES.items()}
-    
-    for code, data in price_map.items():
-        name = code_to_name.get(code, code)
-        rate = safe_float(data.get('prdy_ctrt'))
-        ranking_data.append({"name": name, "rate": rate, "code": code})
-            
+    ranking_data = [{"name": n, "rate": r} for _, n, r in get_universe_rates(price_map)]
     if not ranking_data: return "❌ 랭킹 데이터를 집계하지 못했습니다."
 
     ranking_data.sort(key=lambda x: x['rate'], reverse=True)
@@ -1127,13 +1100,11 @@ def get_universe_ranking(shared_prices: dict = None, tag_map: dict = None) -> st
     
     from format_utils import fmt_change_pct
     for i, item in enumerate(top_5):
-        _tag = tag_map.get(item['code'], '') if tag_map else ''
-        msg += f"{i+1}. <b>{item['name']}</b> (🔴{fmt_change_pct(item['rate'])})" + (f"  {_tag}" if _tag else "") + "\n"
+        msg += f"{i+1}. <b>{item['name']}</b> (🔴{fmt_change_pct(item['rate'])})\n"
         
     msg += "\n💧 <b>급락 Bottom 5</b>\n"
     for i, item in enumerate(bottom_5):
-        _tag = tag_map.get(item['code'], '') if tag_map else ''
-        msg += f"{i+1}. {item['name']} (🔵{fmt_change_pct(item['rate'])})" + (f"  {_tag}" if _tag else "") + "\n"
+        msg += f"{i+1}. {item['name']} (🔵{fmt_change_pct(item['rate'])})\n"
 
     msg += f"════════════\n(총 {len(ranking_data)}개 종목 분석)"
     return msg
@@ -1490,7 +1461,8 @@ def _fetch_weekly_stats_batch(target_codes: Dict[str, str]) -> List[Dict]:
             val = float(ret['1w'].replace('%', ''))
             return {
                 "name": name, "rate": val, 
-                "r_1w": ret['1w'], "r_1m": ret.get('1m', '-'), "r_3m": ret.get('3m', '-')
+                "r_1w": ret['1w'], "r_1m": ret.get('1m', '-'), "r_3m": ret.get('3m', '-'),
+                "day": ret.get('day'),
             }
         except: return None
 
@@ -1509,20 +1481,11 @@ def _calculate_group_stats(stock_data: List[Dict], group_map: Dict[str, List[str
     stats.sort(key=lambda x: x['avg'], reverse=True)
     return stats
 
-def _format_top_bottom_msg(stock_data: List[Dict]) -> str:
-    stock_data.sort(key=lambda x: x['rate'], reverse=True)
-    top_5 = stock_data[:5]
-    bottom_5 = stock_data[-5:]
-    bottom_5.sort(key=lambda x: x['rate']) 
-
-    msg = "🚀 <b>주간 급등 Top 5</b>\n"
-    for i, item in enumerate(top_5):
-        msg += f"{i+1}. <b>{item['name']}</b> ({item['r_1w']} | {item['r_1m']} | {item['r_3m']})\n"
-
-    msg += "\n📉 <b>주간 급락 Top 5</b>\n"
-    for i, item in enumerate(bottom_5):
-        msg += f"{i+1}. <b>{item['name']}</b> ({item['r_1w']} | {item['r_1m']} | {item['r_3m']})\n"
-    return msg
+def _weekly_text(icon: str, title: str, unit: str, stats: List[Dict], stock_data: List[Dict]) -> str:
+    """메인방·산업방 주간 글 공용 — 날짜는 보낸 토요일이 아니라 수익률의 마지막 거래일(가장 많은 종목 기준)."""
+    days = [d['day'] for d in stock_data if d.get('day')]
+    return brief_texts.weekly_text(icon, title, unit, max(set(days), key=days.count),
+                                   [(s['name'], s['avg']) for s in stats], stock_data)
 
 def get_weekly_universe_ranking() -> str:
     if not COMPANY_CODES: return "⚠️ 관리 종목 데이터가 없습니다."
@@ -1537,24 +1500,8 @@ def get_weekly_universe_ranking() -> str:
         sector_map_flat[ind] = list(set(all_members))
 
     sector_stats = _calculate_group_stats(stock_data, sector_map_flat)
-    today_str = datetime.now().strftime('%m월 %d일')
-    msg = (
-        f"🏆 <b>[주간 시장 결산]</b>\n"
-        f"({today_str} 기준 1주간 수익률)\n"
-        f"════════════\n"
-        f"🏭 <b>섹터별 성적표 (전체)</b>\n"
-    )
-
-    for i, sec in enumerate(sector_stats):
-        avg = sec['avg']
-        icon = get_arrow(avg) or "➖"
-        rate_str = f"+{avg:.2f}" if avg > 0 else f"{avg:.2f}"
-        msg += f"{i+1}. <b>{sec['name']}</b> {icon} {rate_str}%\n"
-
-    msg += "════════════\n"
-    msg += _format_top_bottom_msg(stock_data) 
-    msg += "════════════\n💡 괄호 안은 (1주 | 20일 | 60일) 수익률입니다."
-    return msg
+    if not sector_stats: return "❌ 주간 데이터 집계 실패"
+    return _weekly_text("🏆", "이번 주", "섹터", sector_stats, stock_data)
 
 def get_industry_weekly_ranking(industry_name: str) -> str:
     _t = _get_industry_targets(industry_name)
@@ -1567,47 +1514,30 @@ def get_industry_weekly_ranking(industry_name: str) -> str:
     if not stock_data: return f"❌ [{industry_name}] 주간 데이터 집계 실패"
 
     theme_stats = _calculate_group_stats(stock_data, sub_sectors)
-    today_str = datetime.now().strftime('%m월 %d일')
-    msg = (
-        f"🏭 <b>[{industry_name} 산업 주간 결산]</b>\n"
-        f"({today_str} 기준 1주간 수익률)\n"
-        f"════════════\n"
-        f"🧩 <b>테마별 성적표 (전체)</b>\n\n"
-    )
+    if not theme_stats: return f"❌ [{industry_name}] 주간 데이터 집계 실패"
+    return _weekly_text("🏭", f"{industry_name} 이번 주", "테마", theme_stats, stock_data)
 
-    for i, t in enumerate(theme_stats):
-        avg = t['avg']
-        icon = get_arrow(avg) or "➖"
-        rate_str = f"+{avg:.2f}" if avg > 0 else f"{avg:.2f}"
-        msg += f"{i+1}. <b>{t['name']}</b> {icon} {rate_str}%\n"
-
-    msg += "════════════\n"
-    msg += _format_top_bottom_msg(stock_data) 
-    msg += "════════════\n💡 괄호 안은 (1주 | 20일 | 60일) 수익률입니다."
-    return msg
-
-def get_market_breadth(sb_client) -> str:
-    """전체시장 상승/하락/보합 종목수 + 거래대금 한 줄 — 마감 브리핑용 (market_data 최신 거래일)."""
+def get_market_breadth(sb_client) -> dict:
+    """전체시장 오른/내린/보합 종목 수 + 거래대금(원) — 마감 브리핑용 (market_data 최신 거래일). 실패하면 {}."""
     from db_utils import fetch_all_pages
     try:
         dres = sb_client.table('market_data').select('base_date') \
             .not_.is_('price_change_rate', 'null').order('base_date', desc=True).limit(1).execute()
         if not dres.data:
-            return ""
+            return {}
         latest = dres.data[0]['base_date']
         rows = fetch_all_pages(sb_client.table('market_data')
             .select('price_change_rate,trading_value')
             .eq('base_date', latest).not_.is_('price_change_rate', 'null'))
     except Exception as e:
         logging.error(f"[시장폭] 조회 실패: {e}")
-        return ""
+        return {}
     if not rows:
-        return ""
-    up = sum(1 for r in rows if (r['price_change_rate'] or 0) > 0)
-    dn = sum(1 for r in rows if (r['price_change_rate'] or 0) < 0)
-    fl = sum(1 for r in rows if (r['price_change_rate'] or 0) == 0)
-    tv = sum((r.get('trading_value') or 0) for r in rows)
-    return f"📊 상승 {up:,} · 하락 {dn:,} · 보합 {fl:,} · 거래대금 {tv / 1e12:.1f}조"
+        return {}
+    rates = [r['price_change_rate'] or 0 for r in rows]
+    return {'day': f"{latest[5:7]}/{latest[8:10]}",
+            'up': sum(1 for r in rates if r > 0), 'down': sum(1 for r in rates if r < 0),
+            'flat': sum(1 for r in rates if r == 0), 'value': sum((r.get('trading_value') or 0) for r in rows)}
 
 
 def get_flow_map(sb_client) -> dict:
@@ -1640,7 +1570,7 @@ def get_flow_map(sb_client) -> dict:
 
 
 def get_catalyst_tags(sb_client) -> dict:
-    """관리종목 촉매 태그 {code: '[공시 · 기관 +120억 · 거래량 3.2배]'} — 마감 유니버스용.
+    """관리종목 촉매 태그 {code: '공시 있음 · 기관 +120억 · 거래량 3.2배'} — 마감 브리핑 ② 관심종목용.
     공시(당일 DART, corp_code→code 매핑) · 외국인/기관 순매수대금(잠정, ±10억↑) · 거래량 급증(2×평균).
     """
     from db_utils import fetch_all_pages
@@ -1681,18 +1611,18 @@ def get_catalyst_tags(sb_client) -> dict:
         price = r.get('price') or 0
         parts = []
         if code in disc_codes:
-            parts.append("공시")
+            parts.append("공시 있음")
         f = (r.get('foreign_net_buy') or 0) * price
         i = (r.get('institution_net_buy') or 0) * price
         if abs(f) >= TH:
-            parts.append(f"외국인 {'+' if f >= 0 else ''}{f // 100_000_000:,}억")
+            parts.append(f"외국인 {brief_texts.won(f)}")
         if abs(i) >= TH:
-            parts.append(f"기관 {'+' if i >= 0 else ''}{i // 100_000_000:,}억")
+            parts.append(f"기관 {brief_texts.won(i)}")
         av = avgvol.get(code)
         if av and r.get('volume') and r['volume'] >= 2 * av:
             parts.append(f"거래량 {r['volume'] / av:.1f}배")
         if parts:
-            tags[code] = "[" + " · ".join(parts) + "]"
+            tags[code] = " · ".join(parts)
     return tags
 
 
@@ -1709,79 +1639,56 @@ def _summary_list(v) -> list:
     return []
 
 
-def get_market_judgment_summary(sb_client, market_date: str = None) -> str:
-    """market_summary_generator(18:30)가 만든 당일 시장 판단 — 마감 브리핑 ① 시황용.
-    프론트 '오늘의 시황' 카드와 같은 출처(market_investment_summary, 단일 출처 유지).
-    브리핑은 생성 직후(18:30:0x)에 시작하지만, 생성이 실패해 전일 행만 남은 경우
-    낡은 판단이 나가지 않도록 당일 행이 없으면 섹션을 통째로 생략한다."""
+def get_market_outlook(sb_client, market_date: str = None) -> dict:
+    """{'note': 최근 5일 흐름 한 문장, 'watch': [내일 볼 것 문장]} — 마감 브리핑 ① 시황용.
+    market_summary_generator(18:30)가 만든 당일 행(market_investment_summary)만 쓴다. 브리핑은 생성 직후에
+    시작하지만, 생성이 실패해 전일 행만 남은 경우 낡은 판단이 나가지 않도록 당일 행이 없으면 {}."""
     today = market_date or datetime.now().strftime('%Y-%m-%d')
     try:
         res = (sb_client.table('market_investment_summary')
-               .select('market_date,one_line_summary,watch_events')
+               .select('market_date,flow_summary,watch_events')
                .eq('market_type', 'KR').eq('market_date', today).limit(1).execute())
         row = (res.data or [None])[0]
     except Exception as e:
         logging.error(f"[시장판단] 조회 실패: {e}")
-        return ""
+        return {}
     if not row:
         logging.info(f"[시장판단] {today} 행 없음 — 섹션 생략")
-        return ""
-
-    def _esc(t):
-        return html.escape(str(t or ''), quote=False)
-
-    summary = _esc(row.get('one_line_summary'))
-    if not summary:
-        return ""
-    lines = ["🧭 <b>[오늘의 판단]</b>", summary]
-    # 마감(18:30) 시점엔 '지금 팔아라'식 리스크 고지가 이미 늦다 — 밤사이~내일 아침에
-    # 유효한 것만 체크포인트로. 리스크 배지는 상시 열람하는 웹 카드(risk_factors)가 담당.
-    checks = _summary_list(row.get('watch_events'))[:3]
-    if checks:
-        lines.append("")
-        lines.append("🔎 <b>내일 체크포인트</b>")
-        lines += [_esc(c) for c in checks]
-    return "\n".join(lines)
+        return {}
+    flow = row.get('flow_summary')
+    if isinstance(flow, str):
+        try:
+            flow = json.loads(flow)
+        except ValueError:
+            flow = None
+    return {'note': (flow or {}).get('note') or '', 'watch': _summary_list(row.get('watch_events'))}
 
 
-def get_leading_stocks_summary(sb_client, top_n: int = 5) -> str:
+def get_leading_stocks(sb_client, top_n: int = 5) -> dict:
     """주도주 탐색기(17:30 leading_stocks_generator) 상위 종목 — 마감 브리핑 ② 관심종목용.
-    total_score = 가격모멘텀25 + 거래대금15 + 수급30 + 업종강도20 + 신고가근접10 (100점 만점).
-    당일 등락률 기준인 유니버스 랭킹과 달리 5~60일 추세를 본다."""
+    {'day': '12/23', 'rows': [(이름, 5일 등락률)]}, 순서는 total_score(가격모멘텀·거래대금·수급·업종강도·신고가근접) 순."""
     try:
         dres = (sb_client.table('leading_stocks').select('base_date')
                 .order('base_date', desc=True).limit(1).execute())
         if not dres.data:
-            return ""
+            return {}
         latest = dres.data[0]['base_date']
         rows = (sb_client.table('leading_stocks')
-                .select('rank,corp_name,industry,total_score,price_chg_5d')
+                .select('rank,corp_name,price_chg_5d')
                 .eq('base_date', latest).order('rank').limit(top_n).execute().data or [])
     except Exception as e:
         logging.error(f"[주도주] 조회 실패: {e}")
-        return ""
+        return {}
     if not rows:
-        return ""
+        return {}
 
-    from format_utils import fmt_change_pct
-
-    def _esc(t):
-        return html.escape(str(t or ''), quote=False)
-
-    date_tag = f" ({latest[5:7]}/{latest[8:10]})" if len(latest) >= 10 else ""
-    lines = [f"🔥 <b>[주도주 Top{len(rows)}]</b>{date_tag}"]
-    for r in rows:
-        chg = r.get('price_chg_5d')
-        chg_s = f" · 5일 {fmt_change_pct(chg)}" if chg is not None else ""
-        lines.append(f"{r.get('rank')}. <b>{_esc(r.get('corp_name'))}</b> "
-                     f"({_esc(r.get('industry'))}) {r.get('total_score')}점{chg_s}")
-    lines.append("<i>* 모멘텀·거래대금·수급·업종강도·신고가근접 100점 만점</i>")
-    return "\n".join(lines)
+    return {'day': f"{latest[5:7]}/{latest[8:10]}", 'rows': [(r.get('corp_name'), r.get('price_chg_5d')) for r in rows]}
 
 
-def get_daily_flow_summary(sb_client, monitored_only: bool = False, exclude_codes=None, out_codes=None) -> str:
+def get_daily_flow(sb_client, monitored_only: bool = False, exclude_codes=None) -> dict:
     """
-    오늘(최신 거래일) 외국인·기관 순매수/순매도 Top3 — 마감 브리핑용.
+    오늘(최신 거래일) 외국인·기관 순매수/순매도 Top3 — 마감 브리핑용. 실패하면 {}.
+    {'day': '12/23', 'both'·'f_buy'·'i_buy'·'f_sell'·'i_sell': [(이름, 원)], 'codes': 실린 종목코드, 'note': 각주}
     monitored_only=True 면 관심종목(is_monitored)으로 한정 — 마감 브리핑 2번째
     메시지(관심종목)용. 기본(False)은 시장 전체 기준으로 첫 메시지(시황)에 쓴다.
     market_data.foreign_net_buy/institution_net_buy(주식수) × price = 순매수대금(원).
@@ -1799,7 +1706,7 @@ def get_daily_flow_summary(sb_client, monitored_only: bool = False, exclude_code
             .not_.is_('foreign_net_buy', 'null') \
             .order('base_date', desc=True).limit(1).execute()
         if not dres.data:
-            return ""
+            return {}
         latest = dres.data[0]['base_date']
         qb = sb_client.table('market_data') \
             .select('stock_code,corp_name,foreign_net_buy,institution_net_buy,price') \
@@ -1814,16 +1721,16 @@ def get_daily_flow_summary(sb_client, monitored_only: bool = False, exclude_code
                 rows = [r for r in rows if r.get('stock_code') in monitored]
     except Exception as e:
         logging.error(f"[오늘의수급] 조회 실패: {e}")
-        return ""
+        return {}
     if not rows:
-        return ""
+        return {}
 
     flows = []
     for r in rows:
         price = r.get('price') or 0
         flows.append({
             'code': (r.get('stock_code') or '').split('.')[0],
-            'name': r.get('corp_name', ''),
+            'name': r.get('corp_name') or '',
             'f': (r.get('foreign_net_buy') or 0) * price,
             'i': (r.get('institution_net_buy') or 0) * price,
         })
@@ -1831,15 +1738,7 @@ def get_daily_flow_summary(sb_client, monitored_only: bool = False, exclude_code
     if exclude_codes:
         flows = [x for x in flows if x['code'] not in exclude_codes]
     if not flows:
-        return ""
-
-    def _amt(n: int) -> str:
-        eok = n // 100_000_000
-        if abs(eok) >= 10000:            # 1조 이상은 조로 압축(가독성)
-            sign = '+' if eok >= 0 else ''
-            return f"{sign}{eok / 10000:,.2f}조"
-        sign = '+' if n >= 0 else ''
-        return f"{sign}{eok:,}억"
+        return {}
 
     # 양대 주체가 같이 산 종목 — 한쪽만 산 것보다 신호가 강하다.
     # 합계 10억 미만은 사실상 0(소수점 절사 시 "+0억")이라 제외.
@@ -1847,57 +1746,32 @@ def get_daily_flow_summary(sb_client, monitored_only: bool = False, exclude_code
     both = [x for x in flows
             if x['f'] > 0 and x['i'] > 0 and x['name'] and (x['f'] + x['i']) >= MIN_BOTH]
     both.sort(key=lambda x: x['f'] + x['i'], reverse=True)
-    # 동반 줄에 외국인·기관 금액이 이미 나온 종목은 순매수 목록에서 뺀다 — 한 메시지에 삼성전자가
+    both = both[:3]
+    # '외국인·기관 모두' 줄에 나온 종목은 순매수 목록에서 뺀다 — 한 글에 삼성전자가
     # 동반·외국인·기관 세 칸에 반복되던 것(2026-10-27). 순매도 목록엔 원래 못 들어온다.
-    shown_both = {x['code'] for x in both[:3]}
+    shown = {x['code'] for x in both}
 
-    def _top(key, rev, n=3, skip=frozenset()):
-        return [x for x in sorted(flows, key=lambda x: x[key], reverse=rev) if x['code'] not in skip][:n]
+    def _top(key, sign):
+        rows = [x for x in flows if x['name'] and x[key] * sign > 0 and not (sign > 0 and x['code'] in shown)]
+        return sorted(rows, key=lambda x: -x[key] * sign)[:3]
 
-    def _block(label, items, key):
-        lines = [label]
-        for x in items:
-            if x['name']:
-                lines.append(f"  {x['name']} {_amt(x[key])}")
-        return "\n".join(lines)
-
-    _ex = ' <i>(동반 제외)</i>' if shown_both else ''
-    blocks = [
-        (f"🔴 <b>외국인 순매수</b>{_ex}", _top('f', True, skip=shown_both),  'f'),
-        ("🔵 <b>외국인 순매도</b>",        _top('f', False), 'f'),
-        (f"🔴 <b>기관 순매수</b>{_ex}",   _top('i', True, skip=shown_both),  'i'),
-        ("🔵 <b>기관 순매도</b>",          _top('i', False), 'i'),
-    ]
-
-    date_tag = f" ({latest[5:7]}/{latest[8:10]})" if len(latest) >= 10 else ""
-    title = "💰 <b>[관심종목 수급]</b>" if monitored_only else "💰 <b>[오늘의 수급]</b>"
-    lines = [title + date_tag]
-    if both:
-        lines.append("🔥 <b>외국인·기관 동반 순매수</b>")
-        for x in both[:3]:
-            # 합계는 표시값(억 절사)끼리 더한다 — floor(a+b) != floor(a)+floor(b)라
-            # 원 단위로 더하면 화면에서 1억 어긋나 보인다(776+62인데 839로 표기).
-            _tot = (x['f'] // 100_000_000 + x['i'] // 100_000_000) * 100_000_000
-            lines.append(f"  {x['name']} {_amt(_tot)} "
-                         f"(외국인 {_amt(x['f'])} · 기관 {_amt(x['i'])})")
-    lines += [_block(lb, items, k) for lb, items, k in blocks]
+    picks = {'f_buy': _top('f', 1), 'i_buy': _top('i', 1), 'f_sell': _top('f', -1), 'i_sell': _top('i', -1)}
 
     # 랭킹 모집단은 거래대금 RANK_TURNOVER_MIN 이상 — Top3 최소 금액이 그 아래로 내려간
     # 한산한 날은 미수집 종목이 순위에 낄 수 있어 기준을 명시한다.
-    try:
-        from config import RANK_TURNOVER_MIN
-    except Exception:
-        RANK_TURNOVER_MIN = 0
-    note = "* 순매매량 × 종가 기준"
-    ranked = [abs(x[k]) for _, items, k in blocks for x in items if x['name']]
-    if not monitored_only and RANK_TURNOVER_MIN and ranked and min(ranked) < RANK_TURNOVER_MIN:
-        note += f" · 거래대금 {RANK_TURNOVER_MIN // 100_000_000:,}억 이상 종목 기준"
-    lines.append(f"<i>{note}</i>")
-    if out_codes is not None:
-        out_codes.update(x['code'] for x in both[:3])
-        for _lb, _items, _k in blocks:
-            out_codes.update(x['code'] for x in _items if x['name'])
-    return "\n".join(lines)
+    from config import RANK_TURNOVER_MIN
+    ranked = [abs(x[k[0]]) for k, rows in picks.items() for x in rows]
+    note = ""
+    if not monitored_only and ranked and min(ranked) < RANK_TURNOVER_MIN:
+        note = f"거래대금 {RANK_TURNOVER_MIN // 100_000_000:,}억 이상 종목 기준"
+    return {
+        'day': f"{latest[5:7]}/{latest[8:10]}",
+        'both': [(x['name'], x['f'] + x['i']) for x in both],
+        **{k: [(x['name'], x[k[0]]) for x in rows] for k, rows in picks.items()},
+        'codes': shown | {x['code'] for rows in picks.values() for x in rows},
+        'excluded': bool(exclude_codes),        # 앞 글에 나온 종목을 뺐는지
+        'note': note,
+    }
 
 
 def get_weekly_flow_summary(sb_client) -> str:

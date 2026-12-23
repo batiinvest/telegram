@@ -957,7 +957,7 @@ def job_collect_market_closing():
 
 @_job(holiday=True)
 def job_short_surge():
-    """평일 17:05 — KRX 공매도 비중 수집 + 5거래일 평균 대비 2배 급증 종목 텔레그램 알림"""
+    """평일 17:05 — KRX 공매도 비중 수집 + 5거래일 평균의 2배 이상·10억원 이상 종목 텔레그램 알림"""
     if not _COLLECTOR_OK:
         logging.warning("[공매도급증] 수집 모듈 없음 — 스킵")
         return
@@ -978,7 +978,7 @@ def job_short_surge():
             return
 
         # 3. 메인 채널 알림 (collect_short 공용 포매터)
-        msg = _format_surge_msg(surges, multiplier=2.0)
+        msg = _format_surge_msg(surges, n_days=5, multiplier=2.0)
         _send_logged(DEFAULT_CHAT_ID, "공매도 급증", msg)   # 예전엔 기록 없음
         logging.info(f"📉 [공매도급증] 알림 발송 완료 ({len(surges)}건)")
     except Exception as e:

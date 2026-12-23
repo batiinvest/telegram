@@ -20,6 +20,7 @@ KRX API (로그인 필요 — .env KRX_ID·KRX_PW, collect_active_etf.Krx 세션
   python collect_short.py --backfill 005930 000660  # 특정 종목 과거 데이터 수집
 """
 
+import html
 import os
 import sys
 import time
@@ -257,6 +258,10 @@ def backfill(stock_codes: list[str], days: int = 252) -> int:
     return total_saved
 
 
+MIN_SHORT_WON = 1_000_000_000   # 급증 알림에 싣는 최소 공매도 금액(10억원) — 최근 10거래일 하루 5~18종목
+SURGE_SHOWN   = 10              # 글에 싣는 종목 수. 넘치면 '이 밖에 N종목'으로 알린다
+
+
 def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
     """
     당일 공매도 비중이 최근 n_days 거래일 평균 대비 multiplier배 이상인 종목 탐지.
@@ -264,7 +269,11 @@ def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
     short_selling_history 테이블에서 최신 base_date(당일) + 직전 n_days일 데이터를 읽어
     종목별로 평균 대비 급증 여부를 판단.
 
-    Returns: 급증 종목 리스트 (today_ratio, avg_ratio, surge_ratio, corp_name 포함)
+    공매도 금액(수량 × 종가)이 MIN_SHORT_WON 이상인 종목만, 금액이 큰 순서로 돌려준다(2026-12-24).
+    배율로만 줄 세우던 때는 0.1억원짜리가 위에 오고 한화에어로스페이스 140억이 10위 밖으로 밀려
+    글에서 빠졌다(12-23, 30종목 중 23종목이 10억 미만).
+
+    Returns: 급증 종목 리스트 (base_date, today_ratio, avg_ratio, surge_ratio, amount(원), corp_name 포함)
     """
     try:
         # 최신 날짜 조회
@@ -284,7 +293,7 @@ def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
         cutoff = (date(int(ld[:4]), int(ld[4:6]), int(ld[6:])) - timedelta(days=21)).isoformat()
         rows = fetch_all_pages(
             sb.table("short_selling_history")
-              .select("stock_code,base_date,short_ratio")
+              .select("stock_code,base_date,short_ratio,short_volume")
               .gte("base_date", cutoff)
               .order("base_date", desc=True)
         )
@@ -300,14 +309,18 @@ def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
         for code in by_code:
             by_code[code].sort(key=lambda x: x["base_date"], reverse=True)
 
-        # 종목명 조회 (market_data 최신)
+        # 종목명·종가 조회 (market_data 최신)
         # PostgREST 1000행 한도 -> 전체 상장종목(~2,600개) 페이지네이션
         name_rows = fetch_all_pages(
-            sb.table("market_data").select("stock_code,corp_name").eq("base_date", latest_date)
+            sb.table("market_data").select("stock_code,corp_name,price").eq("base_date", latest_date)
         )
         name_map = {r["stock_code"]: r["corp_name"] for r in name_rows}
+        price_map = {r["stock_code"]: r["price"] for r in name_rows if r.get("price")}
+        if not price_map:
+            log.error(f"❌ [공매도급증] {latest_date} 종가가 없어 금액을 셈할 수 없음 — 알림 생략")
+            return []
 
-        surges = []
+        surges, small = [], 0
         for code, hist in by_code.items():
             if not hist or hist[0]["base_date"] != latest_date:
                 continue  # 당일 데이터 없는 종목 스킵
@@ -324,16 +337,23 @@ def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
                 continue  # 평균이 너무 낮으면 배율 의미 없음
 
             if today_ratio >= avg_ratio * multiplier:
+                amount = (hist[0].get("short_volume") or 0) * price_map.get(code, 0)
+                if amount < MIN_SHORT_WON:
+                    small += 1
+                    continue
                 surges.append({
                     "stock_code":  code,
+                    "base_date":   str(latest_date),
+                    "amount":      amount,
                     "corp_name":   name_map.get(code, code),
                     "today_ratio": round(today_ratio, 2),
                     "avg_ratio":   round(avg_ratio, 2),
                     "surge_ratio": round(today_ratio / avg_ratio, 1),
                 })
 
-        surges.sort(key=lambda x: x["surge_ratio"], reverse=True)
-        log.info(f"📉 [공매도급증] 탐지 {len(surges)}개 (기준: {n_days}일 평균 × {multiplier}배)")
+        surges.sort(key=lambda x: x["amount"], reverse=True)
+        log.info(f"📉 [공매도급증] 탐지 {len(surges)}개 (기준: {n_days}일 평균 × {multiplier}배 · "
+                 f"{MIN_SHORT_WON // 100_000_000}억원 이상, 금액이 작아 뺀 {small}개)")
         return surges
 
     except Exception as e:
@@ -341,18 +361,19 @@ def check_surge(sb, n_days: int = 5, multiplier: float = 2.0) -> list[dict]:
         return []
 
 
-def format_surge_msg(surges: list[dict], trd_date: str = None, multiplier: float = 2.0) -> str:
-    """공매도 급증 알림 메시지 포맷 — run_all·CLI 공용 (템플릿 단일화)."""
+def format_surge_msg(surges: list[dict], n_days: int = 5, multiplier: float = 2.0) -> str:
+    """공매도 급증 알림 — 무엇의 %인지, 어떤 종목만 골랐는지를 글 안에서 말한다."""
+    day = str(surges[0]["base_date"]).replace("-", "")
     lines = [
-        f"📉 <b>[공매도 급증 알림]</b> {trd_date or '오늘'}\n"
-        f"5거래일 평균 대비 {multiplier:.0f}배↑ 급증 종목 ({len(surges)}개)\n"
+        f"📉 <b>공매도가 갑자기 늘어난 관심종목</b> {day[4:6]}/{day[6:8]}",
+        f"거래 중 공매도 비중이 평소({n_days}일 평균)의 {multiplier:g}배 이상, "
+        f"{MIN_SHORT_WON // 100_000_000}억원 이상만",
+        "",
     ]
-    for i, s in enumerate(surges[:10], 1):
-        lines.append(
-            f"{i}. <b>{s['corp_name']}</b>({s['stock_code']})\n"
-            f"   오늘 <b>{s['today_ratio']}%</b> / 5일평균 {s['avg_ratio']}% "
-            f"→ <b>{s['surge_ratio']}배</b>"
-        )
+    lines += [f"<b>{html.escape(s['corp_name'], quote=False)}</b> {s['amount'] / 1e8:,.0f}억"
+              f" · 비중 {s['avg_ratio']:.1f}% → {s['today_ratio']:.1f}%" for s in surges[:SURGE_SHOWN]]
+    if len(surges) > SURGE_SHOWN:
+        lines.append(f"이 밖에 {len(surges) - SURGE_SHOWN}종목")
     return "\n".join(lines)
 
 

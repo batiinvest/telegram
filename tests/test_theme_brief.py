@@ -62,9 +62,12 @@ def test_unlisted_company_has_no_price_line(monkeypatch):
 
 def test_weekly_marks_only_say_up_or_down(monkeypatch):
     codes, _ = _room(monkeypatch, [6, 6], lambda t, s: 0)
-    rows = [{'name': n, 'rate': (3.0 if n.startswith('T0') else -2.0), 'r_1w': '1%', 'r_1m': '2%', 'r_3m': '3%'}
+    rows = [{'name': n, 'rate': (3.0 if n.startswith('T0') else -2.0), 'r_1w': '1%', 'r_1m': '2%', 'r_3m': '3%', 'day': '20261218'}
             for n in codes]
     monkeypatch.setattr(stock_api, '_fetch_weekly_stats_batch', lambda c: list(rows))
     for t in (stock_api.get_industry_weekly_ranking('방'), stock_api.get_weekly_universe_ranking()):
-        assert not set('🥇🔥💧') & set(t) and '(1% | 2% | 3%)' in t
-    assert '1. <b>테마0</b> 🔴 +3.00%\n2. <b>테마1</b> 🔵 -2.00%' in stock_api.get_industry_weekly_ranking('방')
+        assert not set('🥇🔥💧') & set(t) and ' 1% · 1달 2% · 3달 3%' in t
+        assert '12/18(금) 종가까지' in t                       # 보낸 토요일이 아니라 마지막 거래일
+    t = stock_api.get_industry_weekly_ranking('방')
+    assert t.startswith('🏭 <b>방 이번 주 1위 테마는 테마0 +3.0%</b>')
+    assert '🔴 <b>오른 테마:</b> 테마0 +3.0%\n🔵 <b>내린 테마:</b> 테마1 -2.0%\n' in t

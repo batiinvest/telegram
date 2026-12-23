@@ -9,6 +9,7 @@ import html
 import logging
 import datetime
 
+import brief_texts
 import stock_api
 from telegram_utils import get_admin_chat_id as _get_admin_chat_id
 from config import DEFAULT_CHAT_ID, COMMON_BUTTON
@@ -89,70 +90,38 @@ def job_daily_closing():
     # 관리종목 시세 1회 배치 조회 → 전광판·유니버스·테마 공유 (KIS 중복 호출 제거)
     prices = stock_api.get_universe_price_map()
 
-    # 마감 무버 촉매 태그 + 시장폭 계산 — 실패해도 브리핑은 진행
-    # (_sbc 선초기화 — 클라이언트 획득 실패 시에도 아래 섹션들이 NameError 없이 스킵되도록)
-    _sbc = None
-    try:
-        _sbc = _bridge._get_client()
-        _tags = stock_api.get_catalyst_tags(_sbc)
-        _breadth = stock_api.get_market_breadth(_sbc)
-        _flow = stock_api.get_flow_map(_sbc)
-        _dflow_codes = set()
-        _daily_flow = stock_api.get_daily_flow_summary(_sbc, out_codes=_dflow_codes)
-        _uni_flow = stock_api.get_daily_flow_summary(_sbc, monitored_only=True, exclude_codes=_dflow_codes)
-    except Exception as _te:
-        logging.error(f"[마감] 촉매태그/시장폭/수급 오류: {_te}")
-        _tags = None
-        _breadth = None
-        _flow = None
-        _daily_flow = None
-        _uni_flow = None
-        mark_failed(_te)
+    # 부가 숫자 — 하나가 실패해도 그 칸만 빠지고 글은 나간다
+    def _part(label, fn, *a, **k):
+        try:
+            return fn(*a, **k)
+        except Exception as e:
+            logging.error(f"[마감] {label} 오류: {e}")
+            mark_failed(e)
+            return None
 
-    # 마감 브리핑은 2개 메시지로 분리 — ①시장 전체 시황 ②관심종목.
-    # 지수·시장폭·투자자별 순매수·수급 Top3는 시장 전체 데이터, 섹터 랭킹·유니버스
-    # 랭킹은 관심종목 등락률(섹터는 종목마다 같은 비중)이라 출처 기준으로 갈랐다.
-    try:
-        _investor = stock_api.get_market_investor_summary()
-    except Exception as _ie:
-        logging.error(f"[마감] 투자자동향 오류: {_ie}")
-        _investor = ""
-        mark_failed(_ie)
+    sbc = _part("DB 연결", _bridge._get_client)
+    _flow     = _part("산업방 수급", stock_api.get_flow_map, sbc)
+    tags      = _part("촉매태그", stock_api.get_catalyst_tags, sbc)
+    breadth   = _part("시장폭", stock_api.get_market_breadth, sbc)
+    investors = _part("투자자동향", stock_api.get_market_investors)
+    outlook   = _part("시장판단", stock_api.get_market_outlook, sbc)
+    leaders   = _part("주도주", stock_api.get_leading_stocks, sbc)
+    flow      = _part("수급", stock_api.get_daily_flow, sbc)
+    uni_flow  = _part("관심종목 수급", stock_api.get_daily_flow, sbc, monitored_only=True,
+                      exclude_codes=(flow or {}).get('codes'))
+    sectors   = stock_api.get_sector_rates(prices)
+    day       = stock_api.brief_day(prices)
 
-    # ① 시장 전체 시황 — 판단(요약) 먼저, 근거 데이터 뒤
-    intro = "🏁 <b>[마감 시황]</b> 오늘 하루 고생 많으셨습니다."
-    msg = intro
-    try:
-        _judgment = stock_api.get_market_judgment_summary(_sbc)
-    except Exception as _je:
-        logging.error(f"[마감] 시장판단 오류: {_je}")
-        _judgment = ""
-        mark_failed(_je)
-    if _judgment:
-        msg += f"\n\n{_judgment}"
-    msg += "\n\n" + stock_api.get_market_scoreboard(
-        shared_prices=prices, breadth=_breadth, section="index")
-    if _investor:
-        msg += f"\n\n{_investor}"
-    if _daily_flow:
-        msg += f"\n\n{_daily_flow}"
-    _send_logged(DEFAULT_CHAT_ID, "마감 브리핑 ①시황", msg)
-
-    # ② 관심종목
-    msg2 = "🎯 <b>[관심종목 마감]</b> 바티인베스트가 보는 종목들입니다.\n\n"
-    msg2 += stock_api.get_market_scoreboard(shared_prices=prices, section="sector")
-    msg2 += f"\n\n{stock_api.get_universe_ranking(shared_prices=prices, tag_map=_tags)}"
-    try:
-        _leaders = stock_api.get_leading_stocks_summary(_sbc)
-    except Exception as _le:
-        logging.error(f"[마감] 주도주 오류: {_le}")
-        _leaders = ""
-        mark_failed(_le)
-    if _leaders:
-        msg2 += f"\n\n{_leaders}"
-    if _uni_flow:
-        msg2 += f"\n\n{_uni_flow}"
-    _send_logged(DEFAULT_CHAT_ID, "마감 브리핑 ②관심종목", msg2, keyboard=COMMON_BUTTON)
+    # 글은 둘로 나눈다 — ① 시장 전체 ② 관심종목. 문구는 brief_texts.
+    _send_logged(DEFAULT_CHAT_ID, "마감 브리핑 ①시황", brief_texts.market_close_text(
+        day, stock_api.get_index_status("0001"), stock_api.get_index_status("1001"),
+        breadth, investors, sectors, outlook, flow))
+    if rates := stock_api.get_universe_rates(prices):
+        _send_logged(DEFAULT_CHAT_ID, "마감 브리핑 ②관심종목", brief_texts.watchlist_close_text(
+            day, rates, tags, sectors, leaders, uni_flow), keyboard=COMMON_BUTTON)
+    else:
+        logging.error("[마감] 관심종목 시세가 하나도 없어 ② 글 생략")
+        mark_failed("관심종목 시세 없음")
 
     _broadcast_to_industries(
         functools.partial(stock_api.get_industry_theme_ranking, brief=True), prices, _flow,

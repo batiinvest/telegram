@@ -290,6 +290,11 @@ def _fmt(v) -> str:
     return f"+{v:.1f}%" if v >= 0 else f"{v:.1f}%"
 
 
+def _abs(v) -> str:
+    """'9.3% 올랐습니다'처럼 방향을 말로 적을 때 쓰는 부호 없는 폭."""
+    return f"{abs(v):.1f}%"
+
+
 def analyze(macro: dict, market_rows: list, us_etf: dict, ind_trend: dict, discs: list) -> dict:
     """모든 데이터를 통합해 5섹션 요약 dict 반환."""
 
@@ -500,60 +505,66 @@ def analyze(macro: dict, market_rows: list, us_etf: dict, ind_trend: dict, discs
     if not risk_factors:
         risk_factors.append("✅ 현재 주요 리스크 신호 없음")
 
-    # ④ 내일 체크포인트 (마감 브리핑에 나가는 섹션)
+    # ④ 내일 볼 것 (마감 브리핑에 나가는 섹션 — 없으면 빈 목록, 글에서도 칸이 빠진다)
     # 마감 시점엔 '지금 팔아라'가 아니라 '내일 뭘 볼까'가 유효하다.
     # 오늘로 끝나는 회고성 항목(공시 건수)과 매일 같은 매크로 수준은 넣지 않는다.
+    # 글에는 '내일 볼 것: …'로 이어 붙으므로 문장만 만든다(기호·머리말 없음). 5일 흐름은 반드시 '최근 5일'이라고
+    # 적는다 — 기간이 빠져 그날 숫자와 반대로 읽혔다(2026-12-23 '바이오·우주 같이 오르는 중' ↔ 그날 -1.1%·-0.4%).
     watch_events = []
     # 내일 아침까지 영향이 이어지는 리스크는 맨 앞
     if kr_avg <= -2.0:
-        watch_events.append("🚨 오늘 급락 — 내일 반대매매 물량·후속 하락 여부부터 확인")
+        watch_events.append("오늘 급락으로 반대매매 물량이 나오는지, 더 내리는지 볼 때입니다.")
     if vix >= THR_VIX_HIGH:
-        watch_events.append(f"🚨 VIX {vix:.0f} 공포 구간 — 변동성이 이어지는지 확인")
-    # 당일 급등 집중(과열)인 디커플만 내일 체크포인트로 이어간다 — 헤드라인 되돌림 주의와
-    # 정합. 단순 디커플(해외만 하락)은 되돌림 근거가 아니라 넣지 않는다.
+        watch_events.append(f"미국 변동성 지수(VIX)가 {vix:.0f}로 높습니다. 큰 등락이 이어질 수 있습니다.")
+
+    def _held(ind, today, before):
+        """오늘 급등에 최근 상승이 몰린 업종 — 오른 폭이 지켜지는지."""
+        past = "제자리였습니다" if abs(before) < 0.05 else f"{_abs(before)} 내렸습니다"
+        return f"{ind}. 오늘 {_abs(today)} 올랐지만 그 전 4일은 {past}. 오른 폭이 유지되는지 볼 때입니다."
+
+    # 당일 급등 집중(과열)인 디커플만 내일로 이어간다. 단순 디커플(해외만 하락)은 되돌림 근거가 아니라 넣지 않는다.
     if decouple_risk and _overext(decouple_risk[0]):
         _d = decouple_risk[0]
-        watch_events.append(
-            f"🔄 {_d['ind']}: 오늘 급등분({_fmt(_d['kr1'])})이 유지되는지 확인 "
-            f"(직전 4일 {_fmt(_d['kr5x'])})")
-    # 한 줄 판단이 '되돌림 주의'·'따라붙는지'를 말하면 같은 항목이 체크포인트에도 있어야 한다 —
-    # 판단엔 있는데 체크포인트는 '챙길 신호 없음'으로 나가 서로 어긋났다(2026-10-27 반도체·바이오).
-    # 역할: 판단 = 오늘 평가, 체크포인트 = 내일 볼 것.
+        watch_events.append(_held(_d['ind'], _d['kr1'], _d['kr5x']))
+    # 한 줄 판단이 '되돌림 주의'·'따라붙는지'를 말하면 같은 항목이 여기에도 있어야 한다(2026-10-27 반도체·바이오).
     if lead_overext and not (decouple_risk and decouple_risk[0]['ind'] == _lead_ind):
-        watch_events.append(
-            f"🔄 {_lead_ind}: 오늘 급등분({_fmt(_lead_chg)})이 유지되는지 확인 (직전 4일 {_fmt(_lead_d5x)})")
+        watch_events.append(_held(_lead_ind, _lead_chg, _lead_d5x))
     if lag_inds and kr_avg > -2.0 and vix < THR_VIX_HIGH and market_regime != "risk-off":
         _l = lag_inds[0]
         watch_events.append(
-            f"🔄 {_l['ind']}: 해외가 먼저 올랐습니다(해외 5일 {_fmt(_l['us'])}) — 국내 수급이 따라붙는지 확인")
-    # 5일은 엇갈렸지만 직전 해외 세션이 같은 방향 — 단정 대신 "하루 더 확인"
-    for t in turn_watch[:2]:
-        if t["dir"] == "up":
+            f"{_l['ind']}. 최근 5일은 미국이 {_abs(_l['us'])} 올랐지만 국내는 {_abs(_l['kr'])} 내렸습니다. "
+            f"국내가 따라 오르는지 볼 때입니다.")
+    # 5일은 엇갈렸지만 직전 미국 거래일이 다른 방향 — 같은 말이 업종마다 되풀이되지 않게 한 문장으로 묶는다
+    for _dir in dict.fromkeys(t["dir"] for t in turn_watch[:2]):
+        _ts = [t for t in turn_watch[:2] if t["dir"] == _dir]
+        _names = "·".join(t["ind"] for t in _ts)
+        _us5, _us1, _kr5 = ("·".join(_abs(t[k]) for t in _ts) for k in ("us", "us1", "kr"))
+        if _dir == "up":
             watch_events.append(
-                f"🔄 {t['ind']}: 최근 5일은 한국 {_fmt(t['kr'])} / 해외 {_fmt(t['us'])}로 엇갈렸지만, "
-                f"직전 해외 세션이 {_fmt(t['us1'])}였습니다 — 따라잡기인지 하루 더 확인")
+                f"{_names}. 최근 5일은 국내가 {_kr5} 오르고 미국은 {_us5} 내렸지만, "
+                f"직전 거래일에는 미국도 {_us1} 올랐습니다.")
         else:
             watch_events.append(
-                f"🔄 {t['ind']}: 해외 5일 {_fmt(t['us'])}이지만 직전 세션은 {_fmt(t['us1'])}였습니다 — "
-                f"국내가 따라 오를 근거가 약해졌는지 확인")
-    # 보합(±0.3% 이내)은 체크포인트가 아니다 — 방향이 있을 때만
+                f"{_names}. 최근 5일은 미국이 {_us5} 올랐지만, 직전 거래일에는 {_us1} 내렸습니다.")
+    # 보합(±0.3% 이내)은 볼 것이 아니다 — 방향이 있을 때만
     if sp500_fut_chg is not None and abs(sp500_fut_chg) >= 0.3:
-        dir_str = "상승" if sp500_fut_chg > 0 else "하락"
-        watch_events.append(f"🇺🇸 오늘 밤 S&P500 선물 {_fmt(sp500_fut_chg)} {dir_str} — 내일 갭 방향 참고")
-    # 매크로는 '수준'이 아니라 '변화'일 때만 — 매일 같은 값은 배경이지 체크포인트가 아니다
+        watch_events.append(
+            f"미국 S&P500 선물이 {_abs(sp500_fut_chg)} {'올라' if sp500_fut_chg > 0 else '내려'} 있습니다. "
+            f"내일 아침 출발에 영향을 줄 수 있습니다.")
+    # 매크로는 '수준'이 아니라 '변화'일 때만 — 매일 같은 값은 배경이지 볼 것이 아니다
     _prev = macro.get("_prev") or {}
     _p10y = _prev.get("us10y")
     if us10y and _p10y and abs(us10y - _p10y) >= 0.10:
         watch_events.append(
-            f"📊 미 10년 금리 {us10y:.3f}% ({'+' if us10y > _p10y else ''}{us10y - _p10y:.3f}%p) — 하루 새 큰 폭 변동")
+            f"미국 10년 금리가 하루 새 {abs(us10y - _p10y):.2f}%p {'올라' if us10y > _p10y else '내려'} {us10y:.2f}%입니다.")
     _pfx = _prev.get("usd_krw")
     if usd_krw and _pfx and abs(usd_krw - _pfx) >= 15:
         watch_events.append(
-            f"💱 환율 {usd_krw:,.0f}원 ({'+' if usd_krw > _pfx else ''}{usd_krw - _pfx:,.0f}원) — 하루 새 큰 폭 변동")
-    if not watch_events:
-        watch_events.append("✅ 내일 특별히 챙길 신호는 없습니다")
+            f"환율이 하루 새 {abs(usd_krw - _pfx):,.0f}원 {'올라' if usd_krw > _pfx else '내려'} {usd_krw:,.0f}원입니다.")
 
     # ⑤ 한 줄 요약 — 급락일이 최우선 (레짐 게이트와 동일 모순 방지)
+    # note = 마감 글 둘째 줄에 붙는 5일 흐름 한 문장. 위 '내일 볼 것'이 이미 말한 갈래에서는 비운다(같은 말 두 번 금지).
+    note = ""
     if kr_avg <= -2.0:
         strategy = "당일 급락, 성급한 저가 매수는 자제"  # 후속하락·반대매매 "확인"은 체크포인트가 전담(중복 제거)
     elif vix >= THR_VIX_HIGH:
@@ -567,7 +578,8 @@ def analyze(macro: dict, market_rows: list, us_etf: dict, ind_trend: dict, discs
                     f"(해외 5일 {_fmt(x['us'])})")
     elif len(sync_up) >= 2:
         inds = "·".join(x["ind"] for x in sync_up[:2])
-        strategy = f"해외와 한국이 같이 오르는 중입니다({inds})"
+        strategy = f"최근 5일은 해외와 한국이 같이 올랐습니다({inds})"
+        note = f"최근 5일은 {inds}{_josa(inds, '이', '가')} 미국과 같이 올랐습니다."
     elif lead_overext:
         # 주도 업종이 당일 급등에 집중 → top_ind_str가 이미 근거+되돌림 주의를 말함.
         # 전략은 반복 대신 대응 태도만.
@@ -577,6 +589,9 @@ def analyze(macro: dict, market_rows: list, us_etf: dict, ind_trend: dict, discs
         r = decouple_risk[0]
         strategy = (f"{r['ind']}{_josa(r['ind'], '은', '는')} 해외와 갈라져 국내만 강세"
                     f"(해외 5일 {_fmt(r['us'])}), 지속 여부 관찰")
+        if not _overext(r):
+            note = (f"최근 5일은 {r['ind']}{_josa(r['ind'], '이', '가')} 국내에서 {_abs(r['kr'])} 올랐지만 "
+                    f"미국은 {_abs(r['us'])} 내렸습니다.")
     elif turn_watch:
         t = turn_watch[0]
         strategy = ((f"{t['ind']}{_josa(t['ind'], '은', '는')} 해외와 5일 방향이 엇갈렸지만 "
@@ -604,6 +619,7 @@ def analyze(macro: dict, market_rows: list, us_etf: dict, ind_trend: dict, discs
     one_line_summary = (f"코스피 {_fmt(kospi_chg)} · 코스닥 {_fmt(kosdaq_chg)} "
                         f"{kr_label}{top_ind_str} — {strategy}")
 
+    flow_summary["note"] = note
     return {
         "flow_summary":    flow_summary,
         "key_points":      key_points[:4],

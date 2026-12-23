@@ -239,6 +239,7 @@ def api(world, monkeypatch):
     world.db.rows[DAY] = [SAMSUNG, ap]
     quotes = {'005930': kis(), '211270': kis(price='16370', change='1970', rate='13.71', base='14400')}
     monkeypatch.setattr(stock_api, 'get_raw_price', lambda code, *a, **k: quotes.get(code))
+    monkeypatch.setattr(stock_api, 'get_index_status', lambda m: None)
     monkeypatch.setattr(stock_api, 'COMPANY_CODES', {'삼성전자': '005930', 'AP위성': '211270'})
     monkeypatch.setattr(stock_api, 'INDUSTRY_HIERARCHY', {'우주': {'위성': ['AP위성']}, '반도체': {'메모리': ['삼성전자']}})
     import managers
@@ -258,8 +259,10 @@ def test_closing_messages_use_and_say_the_close(api):
     prices = api.get_universe_price_map()
     ranking = api.get_universe_ranking(shared_prices=prices)
     assert '(12/22 종가 기준)' in ranking and '+0.21%' in ranking and '13.71' not in ranking
-    sector = api.get_market_scoreboard(shared_prices=prices, section='sector')
-    assert sector.startswith('🏭 <b>[섹터 랭킹]</b>\n(12/22 종가 기준)\n') and '-3.61%' in sector
+    sector = api.get_market_scoreboard(shared_prices=prices)
+    assert '(12/22 종가 기준)' in sector and '-3.61%' in sector
+    assert api.brief_day(prices) == '12/22'                    # 마감 글 첫 줄 날짜
+    assert dict(api.get_sector_rates(prices)) == {'우주': 0.21, '반도체': -3.61}
     assert '(12/22 종가 기준)' in api.get_industry_theme_ranking('우주', prices)
     assert '마감 확정' not in ranking + sector
 
@@ -270,11 +273,12 @@ def test_intraday_header(api, world, monkeypatch):
     monkeypatch.setattr(managers.market_timer, 'is_market_open', lambda: True)
     world.at('2026-12-22 12:00')
     live = api.get_universe_price_map()
-    assert re.search(r'\(\d\d:\d\d 장중 추정 기준\)', api.get_market_scoreboard(shared_prices=live, section='sector'))
+    assert re.search(r'\(\d\d:\d\d 장중 추정 기준\)', api.get_market_scoreboard(shared_prices=live))
+    assert re.fullmatch(r'\d\d/\d\d \d\d:\d\d 기준', api.brief_day(live))
     assert re.search(r'\(\d\d:\d\d 기준\)', api.get_universe_ranking(shared_prices=live))
     world.at('2026-12-23 08:55')                               # 08:50부터 '장중'으로 치지만 시세는 아직 어제 종가
     early = api.get_universe_price_map()
-    assert '(12/22 종가 기준)' in api.get_market_scoreboard(shared_prices=early, section='sector')
+    assert '(12/22 종가 기준)' in api.get_market_scoreboard(shared_prices=early)
 
 
 def test_without_saved_close_messages_show_the_time(api, world):
