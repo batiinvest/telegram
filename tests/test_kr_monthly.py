@@ -109,3 +109,12 @@ def test_one_missing_etf_stops_the_run(yahoo):
     yahoo['close']['140710.KS'] = float('nan')
     with pytest.raises(RuntimeError, match='KODEX 운송'):
         km.fetch_prices('2021-12-01', NIGHT)
+
+
+def test_monthly_returns():
+    """월별 업종 순위 = 월말 종가 대 월말 종가. 상장한 달은 비우고, 마지막 달은 자료 끝날까지."""
+    idx = pd.to_datetime(['2026-09-29', '2026-09-30', '2026-10-01', '2026-10-30', '2026-11-02', '2026-11-30', '2026-12-01'])
+    px = pd.DataFrame({'가': [90, 100, 500, 110, 1, 99, 198], '나': [None, None, None, 50, 60, 55, 44]}, index=idx, dtype=float)
+    m = km.monthly_returns(px)
+    assert m['n'] == ['가', '나'] and m['m'] == ['2026-10', '2026-11', '2026-12']
+    assert m['r'] == [[0.1, None], [-0.1, 0.1], [1.0, -0.2]]

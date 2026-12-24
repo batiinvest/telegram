@@ -28,6 +28,7 @@ collect_kr_monthly.py — 국내 월 리밸런싱 V2.7 B안 (업종 ETF Breadth 
   · 대조(2026-12-22): 원본 엑셀을 넣으면(--excel) 원본 화면의 성과표 · 연도별 수익률 · 신호와 모두 같다. 자동으로 받은 시세로도 성과표 · 연도별 ·
     Breadth · 순위 · 비중이 같고, F&G 오실레이터 · 60일 변동성의 소수점만 다르다 — 원본 엑셀의 코스피 사흘(2026-10-26 · 10-28 · 12-17)이
     공식 종가와 달라서다(10-28 엑셀 6032.28 ↔ 공식 6012.44). 틀린 값은 따라 하지 않는다.
+  · 월별 업종 순위(payload.monthly, 12-24) = 원본 「국장_ETF_월간주도업종」 — 전략 신호가 아니라 기록이다(monthly_returns).
   · 2026-12-21까지는 ETF 목록을 몰라 WICS 업종지수 26개(wiseindex)로 계산했다 — 옛 판은 git 기록에.
 [돌리는 때] 평일 16:55(장 마감 뒤) · 20:50(야후 값이 늦게 굳은 날). 15:45 전에는 오늘 봉을 버린다. 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다.
 """
@@ -197,6 +198,20 @@ def load_excel(path):
     df = df.rename(columns={bench_col: BENCH})
     df.index.name = None
     return df.apply(pd.to_numeric, errors='coerce')
+
+
+def monthly_returns(px):
+    """월별 업종 순위의 재료 — 원본 「국장_ETF_월간주도업종」(2026-12-24 받음)과 같은 계산.
+
+    그달 마지막 거래일 종가 ÷ 전달 마지막 거래일 종가 − 1(분배금 반영 전). 전달 종가가 없는 ETF(상장 · 자료 시작 달)는 None.
+    순위는 화면이 매긴다. 마지막 달은 자료 끝날까지의 값이다 — 원본 파일은 끝난 달만 담아서 화면이 '진행 중'으로 따로 적는다.
+    대조: 원본 파일의 2016-01 ~ 2026-11 131달 순위가 모두 같다(2020-02 11 · 12위는 수익률이 똑같아 순서만 다름).
+    px: 날짜 × 업종 종가. 반환 {'n': [이름 …], 'm': ['2016-01' …], 'r': [[이름 순서대로 수익률 …] …]} (오래된 달부터)
+    """
+    ends = px.groupby(px.index.to_period('M')).tail(1)
+    ret = ends.pct_change(fill_method=None).iloc[1:]
+    return {'n': list(px.columns), 'm': [d.strftime('%Y-%m') for d in ret.index],
+            'r': [[_num(v, 6) for v in row] for row in ret.to_numpy()]}
 
 
 # ── 계산 (원본 2 ~ 12) ────────────────────────────────────────────────────
@@ -744,6 +759,7 @@ def compute(df) -> dict:
         'vol': {'v': [_num(v * 100, 2) if pd.notna(v) else None for v in gd_vol],
                 'th': [_num(v * 100, 2) if pd.notna(v) else None for v in kospi_vol60_threshold.reindex(gdates)]},
         'now': sorted(now, key=lambda x: (x['rank'] is None, x['rank'] or 0, -(x['rs'] if x['rs'] is not None else -9))),
+        'monthly': monthly_returns(sector_prices),
         'kospi_now': {'close': _num(kospi.iloc[-1], 2), 'dd': _num(kospi_dd_252.iloc[-1], 4), 'ma200': _num(kospi_ma200.iloc[-1], 2),
                       'mom6': _num(kospi_abs_momentum_6m.iloc[-1], 4), 'fg': _num(fear_greed_index.iloc[-1], 2),
                       'hist': _num(fg_histogram.iloc[-1], 4), 'vol': _num(kospi_vol60_annual.iloc[-1], 4),
