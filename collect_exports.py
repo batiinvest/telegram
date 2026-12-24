@@ -44,6 +44,11 @@ PATH = {
     'nat': '/Itemtrade/getItemtradeList',
     'cnty': '/nitemtrade/getNitemtradeList',
     'sgg': '/sigunguperprlstperacrs/getSigunguPerPrlstPerAcrs',
+    # 10일 단위 잠정치 네 개 — collect_exports_10d.py가 쓴다
+    'd10_ei': '/prlstMmUtPrviExpAcrs/getPrlstMmUtPrviExpAcrs',
+    'd10_ec': '/cntyMmUtPrviExpAcrs/getCntyMmUtPrviExpAcrs',
+    'd10_ii': '/prlstMmUtPrviImpAcrs/getPrlstMmUtPrviImpAcrs',
+    'd10_ic': '/cntyMmUtPrviImpAcrs/getCntyMmUtPrviImpAcrs',
 }
 PAUSE = 0.15          # 요청 사이(초)
 RECENT_MONTHS = 3     # 일일 잡이 다시 받는 기간
@@ -78,7 +83,9 @@ def _num(v):
         return None
 
 
-API_NAME = {'nat': '품목별', 'cnty': '품목별 국가별', 'sgg': '시군구별 품목별'}   # 관세청 '… 수출입실적' API
+API_NAME = {'nat': '품목별', 'cnty': '품목별 국가별', 'sgg': '시군구별 품목별',   # 관세청 '… 수출입실적' API
+            'd10_ei': '10일 잠정치(수출 품목)', 'd10_ec': '10일 잠정치(수출 국가)',
+            'd10_ii': '10일 잠정치(수입 품목)', 'd10_ic': '10일 잠정치(수입 국가)'}
 # data.go.kr 게이트웨이 오류(cmmMsgHeader returnReasonCode) — 다시 불러도 같으니 그 API는 그 회차에서 접는다
 GW_HINT = {
     '12': '서비스가 없거나 폐기됨 — 주소 확인',

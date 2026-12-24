@@ -1536,6 +1536,21 @@ def job_collect_exports():
 
 
 @_job()
+def job_collect_exports_10d():
+    """매일 09:40·12:40·17:40 — 관세청 10일 단위 잠정치(수출·수입 × 10대 품목·10개 나라) → market_snapshot(kind='export_10d')
+    (화면 '수출 데이터' 페이지의 '10일 잠정치' 탭과 총수출·미국·중국 줄). 1~10일치는 11일, 1~20일치는 21일,
+    한 달치는 다음 달 1일에 나온다 — 몇 시에 올라오는지 몰라 하루 세 번 묻는다(회차당 호출 8번, 멱등)."""
+    try:
+        import collect_exports_10d
+        r = collect_exports_10d.run()
+        if r:
+            logging.info(f"=== [수출 10일] 완료: {r['latest']} · {r['rows']}기간 · API {r['calls']}회 ===")
+    except Exception as e:
+        logging.error(f"❌ [수출 10일] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
 def job_earnings_stage():
     """매일 20:10·07:40 — 실적 국면(태린이아빠 「확정실적 분석」) 전 종목 재계산 → earnings_stage
     (화면 '실적 국면' 페이지). financials를 다시 읽어 국면 사슬을 처음부터 계산하므로 멱등이다.

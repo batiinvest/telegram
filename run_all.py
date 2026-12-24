@@ -59,7 +59,7 @@ from jobs_collect import (
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
     job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
-    job_snapshot_qtr_consensus, job_earnings_surprise_briefing, job_earnings_reconcile, job_collect_exports,
+    job_snapshot_qtr_consensus, job_earnings_surprise_briefing, job_earnings_reconcile, job_collect_exports, job_collect_exports_10d,
     job_earnings_stage, job_collect_backlog, job_financials_catchup,
 )
 from jobs_briefing import (
@@ -305,6 +305,8 @@ def run_scheduler():
     schedule.every().day.at("10:30").do(_threaded(job_collect_credit_balance))  # 보정 실행 — 전날 발표가 19:00 이후로 밀린 경우 회수(멱등 upsert, 신규 기준일만 발송)
     schedule.every().day.at("22:00").do(_threaded(job_collect_wics))  # WICS 업종 분류(네이버) — 장 끝난 뒤(영업일 08:20엔 0종), 재시도 대기가 있어 스레드
     schedule.every().day.at("10:10").do(_threaded(job_collect_exports))  # 관세청 품목·국가·시군구 수출(최근 3개월, 15일경 전월 확정) — 약 600회 호출
+    for _at in ("09:40", "12:40", "17:40"):
+        schedule.every().day.at(_at).do(_threaded(job_collect_exports_10d))  # 관세청 10일 단위 잠정치(11일·21일·다음 달 1일 공개) — 8회 호출
     schedule.every().day.at("20:10").do(_threaded(_after(job_earnings_stage, (job_collect_financials, "18:30"))))  # 실적 국면 전 종목 재계산 — 재무수집이 끝난 뒤(마감일엔 20:10을 넘길 수 있다), 약 20초
     schedule.every().day.at("20:20").do(_threaded(job_collect_backlog))  # 수주잔고 — 반도체 장비 + 원저자 130곳(최근 7일 정기보고서, 없는 분기·정정만)
     schedule.every().day.at("07:30").do(_threaded(job_financials_catchup))  # 늦게 뜬 재무 보충 — 최근 7일 정기보고서 중 그 분기 재무가 없는 상장사만(그날 저녁 DART 재무 API에 없던 것, 18:30 뒤 뜬 공시)
