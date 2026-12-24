@@ -1270,6 +1270,22 @@ def job_cta_us():
     _run_cta('us', '미장')
 
 
+@_job(us_holiday=True)
+def job_us_flow():
+    """매일 07:50 · 09:20 — 미국 종목 '가격의 압력' 오실레이터(S&P500 + 나스닥100 약 518종목) → market_snapshot(kind='us_flow').
+
+    야후 일봉 2년과 유통주식수로 계산한다(약 1분 30초). 한국 휴장일에도 돈다. 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다.
+    종목 목록은 7일, 주식수는 30일마다 다시 받는다. 미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다."""
+    try:
+        logging.info("🫧 [미국압력] collect_us_flow 실행 시작")
+        import collect_us_flow
+        r = collect_us_flow.run()
+        logging.info(f"=== [미국압력] 완료: {r['date']} {r['n']}종목 ===")
+    except Exception as e:
+        logging.error(f"❌ [미국압력] 오류: {e}")
+        mark_failed(e)
+
+
 @_job()
 def job_us_inverse():
     """매일 07:35 · 08:45 — 미국 인버스 혼용 전략(QQQ · TIP 월봉 6개월선 → 상승 QQQ · QLD · SOXX / 하락 SPMO · PSQ)
@@ -1669,6 +1685,7 @@ _RETRYABLE_JOBS = {
     'job_us_inverse':               job_us_inverse,
     'job_cta_kr':                   job_cta_kr,
     'job_cta_us':                   job_cta_us,
+    'job_us_flow':                  job_us_flow,
     'job_market_summary':           job_market_summary,
     'job_collect_us_etf':           job_collect_us_etf,
     'job_sync_listed_companies':    job_sync_listed_companies,
