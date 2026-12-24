@@ -20,6 +20,7 @@ import logging
 from datetime import date, datetime
 
 from logger_config import get_logger
+from dart_layout import announced, bold, won
 from db_client import get_supabase_client
 from fin_rules import is_annual_q4
 
@@ -74,10 +75,14 @@ def compute_surprise(code: str, rcept_no: str) -> dict | None:
     반환 {'quarter','op_actual','op_consensus','surprise_pct'} 또는
     None(추출 실패 / 컨센 없음 / 적자·0 컨센)."""
     try:
-        from dart_doc import _fetch_html, _build_kv
+        from dart_doc import _fetch_html, _build_kv, result_months
         from dart_parser import extract_preliminary_current
         html_doc = _fetch_html(rcept_no)
+        if html_doc and result_months(html_doc) not in (None, 3):
+            return None                          # 한 달 실적을 분기 컨센서스와 견주지 않는다
         cur = extract_preliminary_current(_build_kv(html_doc)) if html_doc else None
+        if cur:
+            cur.update(announced(html_doc))      # 금액은 표의 행 그대로 읽은 값으로
     except Exception:
         log.debug(f"[서프라이즈] 원문 추출 실패: {rcept_no}")
         return None
@@ -143,22 +148,20 @@ def record_from_disclosure(code: str, corp_name: str, rcept_no: str) -> dict | N
 
 
 def consensus_line(sp: dict) -> str:
-    """잠정실적 공시 메시지에 붙일 '컨센 대비' 한 줄. sp=compute_surprise 결과.
-    컨센 없으면 빈 문자열. ⚠️ main._build_msg가 detail 전체를 html.escape 하므로
-    여기서는 HTML 태그(<b> 등) 금지 — plain text만(강조는 이모지로)."""
+    """잠정실적 공시 맨 위에 붙이는 '증권사 예상과 비교' 한 줄. sp=compute_surprise 결과, 없으면 빈 문자열.
+    HTML 태그는 쓰지 않는다 — 굵은 글자는 dart_layout.bold(제어문자)로 표시하고 main._build_msg가 바꾼다."""
     if not sp:
         return ""
-    cons = _fmt_eok(sp["op_consensus"])
+    exp, got = (won(v * _WON_PER_EOK) for v in (sp["op_consensus"], sp["op_actual"]))
     if sp.get("turnaround"):
-        return f"🔴 어닝 서프라이즈 — 적자 예상({cons}) 뒤집고 흑자전환 (발표 {_fmt_eok(sp['op_actual'])})"
+        return f"{bold('어닝 서프라이즈')} 🔴 증권사는 영업적자({exp})를 예상했는데 {got} 흑자"
     pct = sp["surprise_pct"]
-    if pct >= THRESHOLD_PCT:
-        return f"🔴 어닝 서프라이즈 — 영업익 컨센 +{pct:.1f}% 상회 (예상 {cons})"
-    if pct > 0:
-        return f"🎯 컨센 상회 — 영업익 예상 대비 +{pct:.1f}% (예상 {cons})"
-    if pct < 0:
-        return f"🔵 컨센 하회 — 영업익 예상 대비 {pct:.1f}% (예상 {cons})"
-    return f"➖ 컨센 부합 — 영업익 예상 수준 (예상 {cons})"
+    name = bold('어닝 서프라이즈' if pct >= THRESHOLD_PCT else '증권사 예상과 비교')
+    if not pct:
+        return f"{name} 영업이익이 예상({exp})과 같음"
+    if got.startswith('-'):
+        return f"{name} 🔵 영업이익 {exp}을 예상했는데 {got} 적자"
+    return f"{name} {'🔴' if pct > 0 else '🔵'} 영업이익이 예상({exp})보다 {abs(pct):,.1f}% {'많음' if pct > 0 else '적음'}"
 
 
 def _fmt_eok(v) -> str:

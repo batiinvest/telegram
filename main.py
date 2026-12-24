@@ -18,7 +18,9 @@ from market_close import latest_full_day
 
 import stock_api
 from ai_analyst import analyze_disclosure_gemini
-from dart_parser import get_disclosure_detail, get_audit_opinion, strip_item_emoji
+from dart_doc import one_disclosure
+from dart_layout import B, E, announced, dress, quarters, results
+from dart_parser import get_disclosure_body, get_disclosure_detail, get_audit_opinion, strip_item_emoji
 
 from config import (
     DART_API_KEY,
@@ -213,112 +215,59 @@ class DartRoutingBot:
         except Exception as e:
             logging.warning(f"[공시봇] 발송이력 DB 시드 실패 (파일 이력만 사용): {e}")
 
-    @staticmethod
-    def _fmt_eok(won) -> str:
-        """원 단위 정수 → '549억' / '-70억' / '1조 6,000억' 표기.
-        잠정실적 본문(dart_parse_helpers._fmt_amount)과 같은 형식·버림 — 예전엔 같은 메시지 안에서
-        본문 '104조 6,154억', 추이 '104.6조'로 두 가지였다(10-28)."""
-        if won is None:
-            return '-'
-        try:
-            n = int(won)
-        except (ValueError, TypeError):
-            return '-'
-        sign = '-' if n < 0 else ''
-        a = abs(n)
-        if a >= 1_000_000_000_000:      # 조
-            jo, eok = a // 1_000_000_000_000, (a % 1_000_000_000_000) // 100_000_000
-            return f'{sign}{jo}조 {eok:,}억' if eok else f'{sign}{jo}조'
-        if a >= 100_000_000:            # 억
-            return f'{sign}{a // 100_000_000:,}억'
-        return f'{sign}{round(a / 10_000):,}만'
-
     def _earnings_trend(self, stock_code: str, rcept_no: str = "", n: int = 5,
                         report_nm: str = "") -> str:
-        """최근 n개 분기 매출/영업익/순이익 추이. 이번 분기(잠정)는 financials에
-        아직 없어 공시 KV에서 뽑아 맨 위에 '(별도/연결 잠정)' 표기로 붙이고, 직전 분기는
-        financials(is_cumulative=False = 탈누적 단독값)에서. 데이터 없으면 빈 문자열."""
+        """최근 n개 분기 매출액·영업이익·순이익. 이번 분기(잠정)는 financials에 아직 없어 공시에서 뽑아
+        맨 위에 '이번 발표'로 붙인다. 한 달 실적을 내는 공시(조선·식품사)는 분기와 견줄 수 없어 뺀다
+        (2026-12-16 HD현대중공업 11월 매출액이 '26.4Q'로 나갔다). 데이터 없으면 빈 문자열."""
         if not _BRIDGE_OK or not stock_code:
             return ''
         try:
             code = stock_code.split('.')[0]
 
             # 이번 분기(잠정) — 공시 KV에서 구조화 추출
-            cur = None
+            cur = {}
             if rcept_no:
                 try:
-                    from dart_doc import _fetch_html, _build_kv
+                    from dart_doc import _fetch_html, _build_kv, result_months
                     from dart_parser import extract_preliminary_current
-                    html = _fetch_html(rcept_no)
-                    if html:
-                        _kv = _build_kv(html)
-                        _kv['_report_nm'] = report_nm   # 연결/별도 판정용
-                        cur = extract_preliminary_current(_kv)
+                    doc = _fetch_html(rcept_no)
+                    if doc:
+                        if result_months(doc) not in (None, 3):
+                            return ''
+                        cur = extract_preliminary_current(_build_kv(doc)) or {}
+                        cur.update(announced(doc))       # 금액은 표의 행 그대로 읽은 값으로
                 except Exception:
                     logging.exception(f"⚠️ [공시] 잠정 현분기 추출 실패: {rcept_no}")
 
             sb = _bridge._get_client()
             if not sb:
                 return ''
-            rows = (sb.table('financials')
-                    .select('bsns_year,quarter,revenue,operating_profit,net_income')
-                    .eq('stock_code', code).or_('is_cumulative.eq.false,quarter.neq.Q4')  # 연간값인 4분기 누적만 제외(1~3분기 누적 표시는 손익 정상, fin_rules)
-                    .order('bsns_year', desc=True).order('quarter', desc=True)
-                    .limit(n).execute().data or [])
-            if not rows and not (cur and cur.get('label')):
-                return ''
-
-            def _row(label, rev, op, net, tag=''):
-                return (f"  {label}: {self._fmt_eok(rev)} / {self._fmt_eok(op)} / "
-                        f"{self._fmt_eok(net)}{tag}")
-
-            lines = ['📈 최근 실적 (매출/영업익/순이익)']
-            cy, cq = (cur or {}).get('year'), (cur or {}).get('quarter')
-            if cur and cur.get('label'):
-                _basis = cur.get('report_type') or ''
-                _tag = f' ({_basis} 잠정)' if _basis else ' (잠정실적)'
-                lines.append(_row(cur['label'], cur.get('revenue'),
-                                  cur.get('operating_profit'), cur.get('net_income'),
-                                  _tag))
-            for r in rows:
-                # 잠정으로 이미 표시한 분기가 financials에도 있으면 중복 제거
-                if cy and r.get('bsns_year') == cy and str(r.get('quarter')) == f'Q{cq}':
-                    continue
-                yy = str(r.get('bsns_year', ''))[2:]
-                qn = str(r.get('quarter', '')).replace('Q', '').strip()
-                lines.append(_row(f'{yy}.{qn}Q', r.get('revenue'),
-                                  r.get('operating_profit'), r.get('net_income')))
-                if len(lines) - 1 >= n:
-                    break
-            return '\n'.join(lines) if len(lines) > 1 else ''
+            db = (sb.table('financials')
+                  .select('bsns_year,quarter,fs_div,revenue,operating_profit,net_income')
+                  .eq('stock_code', code).or_('is_cumulative.eq.false,quarter.neq.Q4')  # 연간값인 4분기 누적만 제외(1~3분기 누적 표시는 손익 정상, fin_rules)
+                  .order('bsns_year', desc=True).order('quarter', desc=True)
+                  .limit(n).execute().data or [])
+            told = '연결' if '연결' in report_nm else '별도'
+            basis = ('연결' if db[0].get('fs_div') == 'CFS' else '별도') if db else told
+            rows, this = [], ()
+            if cur.get('year') and cur.get('quarter'):
+                this = (str(cur['year']), str(cur['quarter']))
+                rows.append(('%s년 %s분기' % this, cur.get('revenue'), cur.get('operating_profit'), cur.get('net_income'),
+                             '이번 발표' + ('' if told == basis else f', {told} 기준')))
+            for r in db:
+                when = (str(r.get('bsns_year', '')), str(r.get('quarter', '')).replace('Q', '').strip())
+                if when != this and len(rows) < n:      # 이번 발표로 이미 적은 분기가 financials에도 있으면 뺀다
+                    rows.append(('%s년 %s분기' % when, r.get('revenue'), r.get('operating_profit'), r.get('net_income'), ''))
+            return quarters(rows, basis)
         except Exception:
             logging.exception(f"⚠️ [공시] 실적추이 조회 실패: {stock_code}")
             return ''
 
-    @staticmethod
-    def _yoy_str(cur, prev, is_profit=False) -> str:
-        """YoY 문자열 — 이익은 부호전환(적자/흑자전환·적자지속) 우선, 기저 근처0의
-        %폭발은 배수 표기('14배'), 그 외 '±N%'."""
-        if cur is None or prev is None:
-            return ''
-        if is_profit:
-            if prev < 0 and cur < 0:
-                return ' 적자지속'
-            if prev >= 0 > cur:
-                return ' 적자전환'
-            if prev < 0 <= cur:
-                return ' 흑자전환'
-        if prev == 0:
-            return ''
-        if cur > 0 and prev > 0 and cur / prev >= 4:
-            return f' YoY {cur / prev:.0f}배'
-        g = (cur - prev) / abs(prev) * 100
-        return f" YoY {'+' if g >= 0 else ''}{g:.0f}%"
-
     def _periodic_financials_summary(self, stock_code: str, report_nm: str) -> str:
-        """정기보고서(사업/반기/분기) 핵심 재무 요약 — financials에서 보고기간 누적
-        실적(매출·영업익·순익 YoY)+재무건전성(부채/유동비율·ROE). 본문이 skip이라
-        비어있는 정기보고서 알림 보강용. 보고기간 분기가 아직 미수집이면 '' (헤더만)."""
+        """정기보고서(사업/반기/분기) 핵심 재무 요약 — financials에서 보고기간 누적 실적(전년 대비)과
+        재무 상태(부채비율·유동비율·ROE). 원문이 책 한 권 분량이라 본문을 싣지 않는 정기보고서 알림용.
+        보고기간 분기가 아직 미수집이면 가장 최근 분기로, 그것도 없으면 '' (제목만)."""
         if not _BRIDGE_OK or not stock_code:
             return ''
         m = re.search(r'\((\d{4})\.(\d{2})\)', report_nm)
@@ -361,7 +310,7 @@ class DartRoutingBot:
                              if int(r.get('bsns_year', 0)) == year - 1 and _qn(r) in qs]
                 cur = _sum(cur_rows)
                 prev = _sum(prev_rows) if len(prev_rows) >= len(qs) else {}
-                head, endq = f'{year} {plabel}', (year, max(qs))
+                title, endq = f'{year}년 {plabel} 실적', (year, max(qs))
             else:                                 # 폴백: 최신 가용 분기 + 전년 동분기
                 latest = max(rows, key=lambda r: (int(r.get('bsns_year', 0)), _qn(r)),
                              default=None)
@@ -372,20 +321,12 @@ class DartRoutingBot:
                            and _qn(r) == lq), None)
                 cur = _sum([latest])
                 prev = _sum([pv]) if pv else {}
-                head, endq = f'최근 {str(ly)[2:]}.{lq}Q', (ly, lq)
+                title, endq = f'가장 최근 실적 {ly}년 {lq}분기', (ly, lq)
 
-            def _part(label, k, prof=False):
-                v = cur.get(k)
-                if v is None:
-                    return None
-                return f'{label} {self._fmt_eok(v)}{self._yoy_str(v, prev.get(k), prof)}'
-
-            parts = [x for x in (_part('매출', 'revenue'),
-                                 _part('영업익', 'operating_profit', True),
-                                 _part('순익', 'net_income', True)) if x]
-            if not parts:
+            names = (('매출액', 'revenue'), ('영업이익', 'operating_profit'), ('순이익', 'net_income'))
+            now, last = ({label: d.get(k) for label, k in names} for d in (cur, prev))
+            if all(v is None for v in now.values()):
                 return ''
-            lines = [f"📊 {head} ({'연결' if fs == 'CFS' else '별도'}): " + ' · '.join(parts)]
 
             def _latest_ratio(col):
                 cands = sorted([r for r in rows
@@ -394,18 +335,10 @@ class DartRoutingBot:
                                key=lambda r: (int(r.get('bsns_year', 0)), _qn(r)))
                 return cands[-1][col] if cands else None
 
-            h = []
-            dr, crr, roe = (_latest_ratio('debt_ratio'), _latest_ratio('current_ratio'),
-                            _latest_ratio('roe'))
-            if dr is not None:
-                h.append(f'부채비율 {dr:.0f}%')
-            if crr is not None:
-                h.append(f'유동비율 {crr:.0f}%')
-            if roe is not None:
-                h.append(f'ROE {roe:.1f}%')
-            if h:
-                lines.append('💪 ' + ' · '.join(h))
-            return '\n'.join(lines)
+            ratios = [(label, f'{v:.{p}f}%') for label, col, p in (
+                ('부채비율', 'debt_ratio', 0), ('유동비율', 'current_ratio', 0), ('ROE', 'roe', 1))
+                for v in [_latest_ratio(col)] if v is not None]
+            return results(f"{title} ({'연결' if fs == 'CFS' else '별도'})", now, last, ratios)
         except Exception:
             logging.exception(f'⚠️ [공시] 정기보고서 재무요약 실패: {stock_code}')
             return ''
@@ -438,7 +371,7 @@ class DartRoutingBot:
         """stock_api.get_company_chat_id()로 위임 (모든 파일 공통 사용)"""
         return stock_api.get_company_chat_id(corp_name, stock_code)
 
-    def _build_msg(self, corp_name, report_nm, rcept_no, stock_code, prefix="", detail=""):
+    def _build_msg(self, corp_name, report_nm, rcept_no, stock_code, prefix="", body=""):
         emoji       = self.get_emoji(report_nm)
         # 배지([주요]·[긴급]·[시장속보])가 있으면 종류 이모지는 뺀다 — '📌 [주요] 📄 [SK하이닉스]'처럼
         # 머리에 이모지가 겹쳤다(10-28). 배지 없는 보통 공시만 종류 이모지로 머리를 단다.
@@ -448,19 +381,19 @@ class DartRoutingBot:
         target_code = COMPANY_CODES.get(corp_name, stock_code)
         price_info  = stock_api.get_stock_price(target_code)
         stock_msg   = f"<b>{price_info}</b>\n" if price_info else ""
-        # 외부 데이터(DART 파싱 detail·기업명·공시명)는 원문 XML/특수문자(<,>,&)를
+        # 외부 데이터(DART 본문·기업명·공시명)는 원문 XML/특수문자(<,>,&)를
         # 포함할 수 있어 HTML parse_mode를 깨뜨림(예: <?xml → 400 발송실패) → 이스케이프.
         corp_esc    = html.escape(corp_name or "", quote=False)
-        # 본문 항목마다 앞에 붙던 이모지는 빼서 읽기 쉽게(10-08 사용자 요청) — 제목·링크 줄, 등락 🔴/🔵는 유지
-        detail      = strip_item_emoji(detail) if detail else ""
-        detail_esc  = html.escape(detail, quote=False) if detail else ""
-        detail_block = f"\n\n{detail_esc}" if detail_esc else ""
-        # DART report_nm에 과도한 공백이 포함되는 경우 정규화
-        report_nm_clean = html.escape(re.sub(r'\s+', ' ', report_nm).strip(), quote=False)
+        # 본문 항목마다 앞에 붙던 이모지는 빼서 읽기 쉽게(10-08 사용자 요청) — 제목·링크 줄, 등락 🔴/🔵는 유지.
+        # 굵은 이름은 dart_layout이 제어문자로 표시해 두고, 이스케이프한 뒤 여기서 <b>로 바꾼다(한 줄 안에서 열고 닫힌다).
+        body        = html.escape(strip_item_emoji(body), quote=False).replace(B, "<b>").replace(E, "</b>") if body else ""
+        body_block  = f"\n\n{body}" if body else ""
+        # DART report_nm에 과도한 공백이 포함되는 경우 정규화 · '[기재정정]단일…'은 한 칸 띄운다
+        report_nm_clean = html.escape(re.sub(r'^(\[[^\]]+\])(?=\S)', r'\1 ', re.sub(r'\s+', ' ', report_nm).strip()), quote=False)
         head = f"{prefix}{emoji} " if emoji else prefix
         return (
             f"{head}<b>[{corp_esc}]</b>\n"
-            f"{stock_msg}{report_nm_clean}{detail_block}\n\n"   # 본문↔링크 빈 줄 (가독성)
+            f"{stock_msg}{report_nm_clean}{body_block}\n\n"   # 본문↔링크 빈 줄 (가독성)
             f"🔗 <a href='{link}'>공시 원문</a> | "
             f"📈 <a href='https://finance.naver.com/item/main.nhn?code={target_code}'>네이버</a>"
         )
@@ -531,6 +464,7 @@ class DartRoutingBot:
                             f"미조회분 존재 가능 (total_page={total_page})")
         return items
 
+    @one_disclosure()                             # 원문은 한 번만 받아 돌려 쓴다
     def _process_item(self, item: dict):
         """공시 1건 처리: 필터 → 분류 → 메시지 → 라우팅 발송 → 이력 기록.
         run() 사이클에서 항목별 try로 감싸 호출 — 한 항목의 예외가
@@ -606,14 +540,18 @@ class DartRoutingBot:
             prefix = "📌 <b>[주요]</b> "
         else:
             prefix = ""
+        # 옛 글(detail)은 같은 사건 판정이 읽고, 방에는 새 배치(body)를 보낸다. 배치를 못 만들면 옛 글을 같은 모양으로.
         detail = get_disclosure_detail(rcept_no, report_nm)
-        if audit_note:
-            detail = f"{audit_note}\n\n{detail}".strip()
+        body = get_disclosure_body(rcept_no, report_nm) or dress(detail)
+        if audit_note and not re.search(r'(?:감사|검토)의견', body):
+            body = f"{dress(audit_note)}\n\n{body}".strip()
+        # 자회사 실적 공시에는 모회사의 예상치·지난 분기를 붙이지 않는다(다른 회사 숫자와 견주게 된다)
+        own = not re.search('자회사|종속회사', report_nm)
         # 잠정실적 — 이번 분기(잠정)+직전 분기 추이 덧붙임 (블록 사이 빈 줄로 구분)
-        if '잠정' in report_nm and stock_code:
+        if '잠정' in report_nm and stock_code and own:
             trend = self._earnings_trend(stock_code, rcept_no, report_nm=report_nm)
             if trend:
-                detail = f"{detail}\n\n{trend}".strip()
+                body = f"{body}\n\n{trend}".strip()
             # 어닝 서프라이즈 — 컨센 대비 발표 영업익 (메시지 표기 + 리스트 적재). 8a83a62에서 넣었는데
             # a50734f(08-05, 관리종목 지정우려 분류 픽스)에 섞여 빠졌던 것을 10-04 되살림
             try:
@@ -623,7 +561,7 @@ class DartRoutingBot:
                 if _sp:
                     _cl = earnings_surprise.consensus_line(_sp)
                     if _cl:
-                        detail = f"{detail}\n\n{_cl}".strip()
+                        body = f"{_cl}\n\n{body}".strip()      # 예상보다 좋고 나쁨이 먼저 보이게 맨 위에
                     earnings_surprise.record_if_surprise(_code0, corp_name, _sp)
             except Exception:
                 logging.exception("⚠️ [서프라이즈] 처리 실패")
@@ -631,8 +569,8 @@ class DartRoutingBot:
         elif any(k in report_nm for k in ('사업보고서', '반기보고서', '분기보고서')) and stock_code:
             fin = self._periodic_financials_summary(stock_code, report_nm)
             if fin:
-                detail = f"{detail}\n\n{fin}".strip()
-        msg = self._build_msg(corp_name, report_nm, rcept_no, stock_code, prefix, detail)
+                body = f"{body}\n\n{fin}".strip()
+        msg = self._build_msg(corp_name, report_nm, rcept_no, stock_code, prefix, body)
 
         # ── 채널 라우팅 — 정책은 dart_rules.decide_targets (순수 함수) ──
         industry = COMPANY_TO_INDUSTRY.get(corp_name)
@@ -726,11 +664,12 @@ class DartRoutingBot:
         try:
             from dart_parser import PARSER_STATS
             cat = sum(v for k, v in PARSER_STATS.items()
-                      if k not in ('fallback', 'empty', 'no_html', 'skip_type', 'error'))
+                      if k not in ('fallback', 'empty', 'no_html', 'skip_type', 'error', 'layout', 'layout_fail'))
             parser_line = (f"파서: 전용 {cat} · 범용 {PARSER_STATS.get('fallback', 0)}"
                            f" · 빈결과 {PARSER_STATS.get('empty', 0)}"
                            f" · 원문없음 {PARSER_STATS.get('no_html', 0)}"
-                           f" · 오류 {PARSER_STATS.get('error', 0)}")
+                           f" · 오류 {PARSER_STATS.get('error', 0)}\n"
+                           f"본문 배치 {PARSER_STATS.get('layout', 0)} · 옛 글로 대신 {PARSER_STATS.get('layout_fail', 0)}")
             PARSER_STATS.clear()
         except Exception:
             pass

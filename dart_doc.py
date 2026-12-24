@@ -9,6 +9,8 @@ dart_parser.py(파사드)에서 분리한 문서 계층:
 """
 import re
 import logging
+import threading
+from contextlib import contextmanager
 from bs4 import BeautifulSoup
 from managers import global_session as _session
 
@@ -187,9 +189,9 @@ def _fetch_zip_original(rcept_no: str) -> str | None:
         for enc in ('utf-8', 'cp949', 'euc-kr'):
             try:
                 text = raw.decode(enc)
-                # DART 원본 XML 전용 개행 엔티티 제거 — &cr; 및 이중 이스케이프
-                # &amp;cr; 형태 모두 (뷰어/API 경로엔 없음)
-                return re.sub(r'&(?:amp;)?(?:cr|lf|tab);', ' ', text)
+                # DART 원본 XML 전용 엔티티 — 이중 이스케이프(&amp;cr;)까지. 뷰어/API 경로엔 없다.
+                # 줄바꿈(&cr;)은 남긴다: 새 배치는 줄을 나누는 데 쓰고, 옛 파서에는 _fetch_html이 빈칸으로 바꿔 준다.
+                return re.sub(r'&(?:amp;)?(?:lf|tab);', ' ', text).replace('&amp;cr;', '&cr;')
             except (UnicodeDecodeError, LookupError):
                 continue
         return None
@@ -322,16 +324,71 @@ def _detect_encoding(content: bytes, headers: dict) -> str:
     return 'euc-kr'
 
 
+# 공시 한 건을 처리하는 동안 같은 원문을 여러 곳이 쓴다(감사의견·옛 글·새 배치·실적 추이·서프라이즈).
+# one_disclosure() 안에서는 한 번만 받아 돌려 쓰고, 나오면 바로 놓는다 — 서버 메모리가 1GB뿐이라 쌓아 두지 않는다.
+# 스레드마다 따로라 저녁 다이제스트(스케줄러 스레드)와 섞이지 않는다.
+_keep = threading.local()
+
+
+@contextmanager
+def one_disclosure():
+    _keep.docs = {}
+    try:
+        yield
+    finally:
+        _keep.docs = None
+
+
 def _fetch_html(rcept_no: str) -> str | None:
+    """공시 본문 HTML — 옛 파서·감사의견·실적 추이용. 줄바꿈 표시(&cr;)는 빈칸으로 바꿔 준다."""
+    html = fetch_original(rcept_no)
+    return html.replace('&cr;', ' ') if html else html
+
+
+def fetch_original(rcept_no: str) -> str | None:
+    """공시 본문 원문 그대로(줄바꿈 표시 포함) — 새 배치용.
+    one_disclosure() 안에서 이미 받은 공시면 그대로 돌려준다(못 받은 것도 되풀이하지 않는다)."""
+    docs = getattr(_keep, 'docs', None)
+    if docs is None:
+        return _download_html(rcept_no)
+    if rcept_no not in docs:
+        docs.clear()
+        docs[rcept_no] = _download_html(rcept_no)
+    return docs[rcept_no]
+
+
+_RESULT_SPAN = re.compile(r'당기\s*실적\D{0,60}?(\d{4})-(\d{2})-\d{2}\D{0,40}?(\d{4})-(\d{2})-\d{2}')
+
+
+def result_months(html: str) -> int | None:
+    """잠정실적 공시의 '당기실적' 칸이 몇 달 치인지(분기 3, 한 달 실적 1). 못 읽으면 None."""
+    m = _RESULT_SPAN.search(re.sub(r'<[^>]+>|&nbsp;|\s+', ' ', html or ''))
+    if not m:
+        return None
+    y1, m1, y2, m2 = map(int, m.groups())
+    return (y2 - y1) * 12 + m2 - m1 + 1
+
+
+def _download_html(rcept_no: str) -> str | None:
     """
     DART 공시 본문 HTML 가져오기.
+    방에 보낼 글(one_disclosure 안)은 1.5순위부터 받는다 — API 원문은 줄바꿈이 지워져 '따른1주당'처럼 글이 붙고,
+    그날 공시도 저녁이면 API가 준다(2026-12-24 22:34 실측). 저녁 요약·재무 수집은 홈페이지 부담을 줄이려고 API부터.
     1순위: DART OpenAPI document.xml (zip) — 인코딩 손상 없음.
-           단, 접수 당일 공시는 status 014(파일 미존재) — 다음날에야 제공됨(실측).
+           단, 접수 직후에는 status 014(파일 미존재)일 수 있다.
     1.5순위: DART 웹사이트 원본파일 다운로드(zip.do) — 접수 직후에도 제공,
            인코딩 깨끗(실측: viewer.do가 깨뜨린 문서도 zip.do는 손상 0).
            strict 디코딩 성공 시에만 반환 → 실패 시 기존 2순위로 그대로 폴백.
     2순위: 웹 뷰어 스크래핑 + _fix_dart_utf8 복구 (특정 XML 문서 인코딩 손상 가능)
     """
+    site_first = getattr(_keep, 'docs', None) is not None
+    if site_first:
+        try:
+            if zip_text := _fetch_zip_original(rcept_no):
+                return zip_text
+        except _DocTooLarge:
+            return None
+
     # ── 1순위: DART document.xml API ────────────────────────────────────────
     try:
         from config import DART_API_KEY
@@ -362,7 +419,7 @@ def _fetch_html(rcept_no: str) -> str | None:
 
     # ── 1.5순위: 웹사이트 원본파일 다운로드 (당일 공시 대응) ────────────────
     try:
-        zip_text = _fetch_zip_original(rcept_no)
+        zip_text = None if site_first else _fetch_zip_original(rcept_no)      # 앞에서 이미 해 봤다
     except _DocTooLarge:
         return None
     if zip_text:

@@ -7,15 +7,17 @@ dart_parser.py — DART 공시 원문 구조화 파서 (공개 인터페이스·
 [구조 — 2026-07-17 3분할]
   dart_doc.py      원문 취득(document.xml→zip.do→뷰어) · _build_kv · 공용 유틸
   dart_parsers.py  카테고리별 파서 30여 종 + _PARSER_MAP 등록제
-  dart_parser.py   get_disclosure_detail · get_audit_opinion · PARSER_STATS
+  dart_form.py     원문 표·문단을 항목으로 읽기 → dart_layout.py  유형별 배치(방에 보내는 글)
+  dart_parser.py   get_disclosure_body · get_disclosure_detail · get_audit_opinion · PARSER_STATS
                    (+기존 임포트 하위호환 재수출)
 """
 import re
 import logging
 from collections import Counter
 
+import dart_layout
 from dart_doc import (          # 사용 + 하위호환 재수출
-    _fetch_html, _build_kv, parse_all_fields,
+    _fetch_html, fetch_original, _build_kv, parse_all_fields,
     _fetch_dart_list_item, _fetch_dart_reporter, _fetch_dart_majorstock,
     _get, _trunc, _trunc_clean,
 )
@@ -108,13 +110,41 @@ def _hidden_subject(kv: dict, report_nm: str) -> list:
     return []
 
 
+# 방에 보내는 글에 본문을 싣지 않는 문서 — 책 한 권 분량이라 제목과 링크만 보낸다
+_NO_BODY = ('대규모기업집단현황', '기업지배구조보고서')
+_PERIODIC = ('사업보고서', '반기보고서', '분기보고서')      # 원본은 실적 요약만(main), 정정이면 바뀐 내용을 싣는다
+
+
+def get_disclosure_body(rcept_no: str, report_nm: str) -> str:
+    """방에 보내는 공시 본문 — 원문 항목을 모두 읽어 유형별로 배치한 글(dart_layout, 2026-12-23).
+    굵은 글자는 제어문자(dart_layout.B·E)로 표시돼 있어 main._build_msg가 <b>로 바꾼다.
+    원문이 없거나 배치에 실패하면 '' → 부르는 쪽이 옛 글(get_disclosure_detail)로 대신한다."""
+    nm = re.sub(r'\s+', '', report_nm)
+    if any(k in nm for k in _NO_BODY) or any(k in nm for k in _PERIODIC) and not re.match(r'\[[^\]]*정정', nm):
+        return ''
+    html = fetch_original(rcept_no)
+    if not html:
+        return ''
+    try:
+        if html.count('\ufffd') > 2:             # 마지막 수단인 화면 HTML(viewer.do)은 금감원 서식의 한글이 깨져 온다
+            log.warning(f'[DART 배치] 원문 글자가 깨져 와 옛 글로 대신함 ({rcept_no} {report_nm})')
+            body = ''
+        else:
+            body = dart_layout.render(html, report_nm)
+    except Exception:
+        log.exception(f'[DART 배치] 실패 — 옛 글로 대신함 ({rcept_no} {report_nm})')
+        body = ''
+    PARSER_STATS['layout' if body else 'layout_fail'] += 1
+    return body
+
+
 def get_disclosure_detail(rcept_no: str, report_nm: str) -> str:
     """
     공시 원문을 파싱하여 핵심 필드 텍스트 반환.
     파싱 실패 또는 필드 없으면 빈 문자열 반환 (graceful fallback).
 
-    현재: 범용 파서(parse_all_fields)로 전체 필드 추출.
-    추후: 카테고리별 파서로 포맷 고도화 예정.
+    ⚠️ 방에 보내는 글은 get_disclosure_body다. 이 글의 줄 모양('계약금액: …'·'매출: …')은
+    dart_rules.event_fingerprint(같은 사건 판정)와 disclosure_digest(저녁 요약)가 다시 읽으므로 바꾸지 말 것.
     """
     # 카테고리 판정용 제목 ([기재정정] 등 접두어 제거)
     clean_nm = re.sub(r'^\[[^\]]+\]', '', report_nm).strip()
