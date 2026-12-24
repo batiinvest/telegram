@@ -17,7 +17,9 @@ collect_us_monthly.py — 미국 월 리밸런싱 V8.2 · 개선 2조건(RESEARC
   · '이번 달 확정' = 직전 월말 신호, '다음 달 예상' = 최신 거래일을 월말로 친 신호(아직 적용 전).
   · 가격 점검: 하루 +200% 초과 · −70% 미만 · 0 이하 가격이 하나라도 있으면 계산을 멈춘다(V8.2 — 예전처럼 그 ETF를 빼지 않는다).
 [자료] 야후 수정 종가(auto_adjust=True — 분할 · 배당 반영) 52개, 원본과 같은 2018-12-07부터. 원본 HTS 종가도 배당 반영(SPY 2025 +17.72% 일치).
-  원본은 상대강도 PDF 전용으로 XLV · XLY · XLC · IWM · RSP 5개를 더 읽지만 매매 · Breadth에 안 쓰고 대시보드에도 안 나와 받지 않는다.
+  원본은 상대강도 PDF 전용으로 XLV · XLY · XLC · IWM · RSP 5개를 더 읽지만 매매 · Breadth에 안 쓴다 → IWM · RSP는 받지 않고,
+  XLV · XLY · XLC는 월별 업종 순위에만 쓴다(RANK_EXTRA — compute는 ETFS 열만 읽는다).
+  월별 업종 순위(payload.monthly, 12-24) = 원본 「미국_ETF_월간주도업종」 — 전략 신호가 아니라 기록이다(monthly_returns).
 [돌리는 때] 매일 아침(미국 장 마감 뒤) 두 번 — 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다.
 """
 import argparse
@@ -30,6 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from db_client import get_supabase_client
 from db_utils import prune_snapshot
 import us_gap
+import us_monthly_hist as hist
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +82,9 @@ ADDED_ETFS = ['FCG', 'XOP', 'MLPX', 'XLU', 'URA', 'GRID', 'TAN', 'COPX', 'SLX', 
 ETFS = BASE_ETFS + ADDED_ETFS
 SECTOR_ETFS = ['SOXX', 'IGV', 'FDN', 'GDX', 'IYZ', 'FINX', 'KCE', 'XLE', 'KIE', 'XLI', 'IHI', 'IHF', 'IYT', 'ITA', 'XLB', 'BOAT', 'PPH',
                'PPA', 'OIH', 'PEJ', 'PHO', 'XHB', 'IYR', 'PBJ', 'XLP', 'CARZ'] + ADDED_ETFS
+# 월별 업종 순위 — 원본은 2026-11부터 이 53개, 그전 달은 옛 57개(us_monthly_hist)로 매긴 순위를 그대로 둔다
+RANK_EXTRA = ['XLC', 'XLV', 'XLY']
+RANK_ETFS = SECTOR_ETFS + NASDAQ_INTERNAL_NAMES + REAL_ASSET_NAMES + RANK_EXTRA
 MIN_HISTORY_ROWS = 127
 WARMUP = 200                   # V8.2: 504 → 200거래일
 MAX_DAILY_GAIN, MAX_DAILY_LOSS = 2.00, -0.70
@@ -104,11 +110,12 @@ def _num(v, nd=4):
 
 
 def fetch_prices(start=DATA_START, now_utc=None):
-    """야후 수정 종가(분할 · 배당 반영) 52개 → DataFrame(날짜 × 티커, ETFS 순서). 미국 장중이면 오늘 봉은 버린다."""
+    """야후 수정 종가(분할 · 배당 반영) 52개 + 순위용 3개 → DataFrame(날짜 × 티커). 미국 장중이면 오늘 봉은 버린다."""
     import pandas as pd
     import yfinance as yf
 
-    raw = yf.download(ETFS, start=start, auto_adjust=True, actions=False, progress=False, threads=False, group_by='column')
+    want = ETFS + RANK_EXTRA
+    raw = yf.download(want, start=start, auto_adjust=True, actions=False, progress=False, threads=False, group_by='column')
     if raw is None or raw.empty:
         raise RuntimeError('야후 일봉을 받지 못했습니다')
     px = raw['Close'].copy()
@@ -122,8 +129,41 @@ def fetch_prices(start=DATA_START, now_utc=None):
         et = (now - timedelta(hours=5)).replace(tzinfo=None)
     if len(px) and px.index[-1].date() == et.date() and (et.hour, et.minute) < (16, 15):
         px = px.iloc[:-1]
-    cols = [c for c in ETFS if c in px.columns]
+    cols = [c for c in want if c in px.columns]
     return us_gap.fill(px[cols], label='미국월간')         # 야후가 하루를 통째로 빠뜨린 날 — 아래 ffill이 전날 값으로 메우기 전에
+
+
+def monthly_returns(px) -> dict:
+    """월별 업종 순위의 재료 — 원본 「미국_ETF_월간주도업종」(2026-12-24 받음)과 같은 계산.
+
+    그달 마지막 거래일 수정 종가 ÷ 전달 마지막 거래일 수정 종가 − 1(배당 반영). 순위는 화면이 매긴다.
+    원본은 2026-11에 ETF 구성을 바꾸면서 2026-10까지의 순위는 옛 57개 그대로 두었다 → 그 달들은 us_monthly_hist에 적어 둔 값,
+    그 뒤는 RANK_ETFS 53개를 받은 시세로. 그달 목록에 없는 ETF는 None. 마지막 달은 자료 끝날까지의 값('진행 중').
+    반환 {'n': [티커 …], 'm': ['2020-12' …], 'r': [[티커 순서대로 수익률 …] …], 'old': 옛 목록의 마지막 달}
+    """
+    missing = [c for c in RANK_ETFS if c not in px.columns or px[c].isna().all()]
+    if missing:
+        log.warning(f'[미국월간] 월별 순위에서 빠진 ETF(시세 없음): {", ".join(missing)}')
+    now = px.reindex(columns=RANK_ETFS)
+    ret = now.groupby(now.index.to_period('M')).tail(1).pct_change(fill_method=None)
+    names = list(dict.fromkeys(hist.COLS + RANK_ETFS))
+    at = {n: i for i, n in enumerate(names)}
+    months, table = [], []
+
+    def add(ym, cols, values):
+        row = [None] * len(names)
+        for c, v in zip(cols, values):
+            row[at[c]] = v
+        months.append(ym)
+        table.append(row)
+
+    for ym, values in hist.rows():
+        add(ym, hist.COLS, values)
+    for d, values in zip(ret.index, ret.to_numpy()):
+        ym = d.strftime('%Y-%m')
+        if ym > hist.ASOF:
+            add(ym, RANK_ETFS, [_num(v, 6) for v in values])
+    return {'n': names, 'm': months, 'r': table, 'old': hist.ASOF}
 
 
 def compute(raw) -> dict:
@@ -476,6 +516,7 @@ def run(dry: bool = False) -> dict:
         return {'date': None, 'skipped': 'no_table'}
     df = fetch_prices()
     p = compute(df)
+    p['monthly'] = monthly_returns(df)
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
