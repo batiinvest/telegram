@@ -55,7 +55,7 @@ from jobs_collect import (
     job_collect_new_high, job_collect_us_etf, job_collect_market,
     job_collect_market_closing, job_short_surge, job_collect_investor_trend,
     job_collect_investor_trend_ranked,
-    job_flow_empty, job_sector_theme, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow,
+    job_flow_empty, job_sector_theme, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow, job_schedule,
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
     job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
@@ -280,6 +280,7 @@ def run_scheduler():
     schedule.every().day.at("18:20").do(_threaded(job_jp_tw))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
     schedule.every().day.at("07:00").do(_threaded(job_ai_hw))  # AI 하드웨어 41종목 Breadth·피크아웃 점검 — 미국 마감 뒤(약 20초)
     schedule.every().day.at("08:20").do(_threaded(job_ai_hw))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
+    schedule.every().day.at("07:15").do(_threaded(job_schedule))  # 주요일정 — 새 일정 더하기 · 지난 일정 내리기(약 1분, AI 1~3번)
     schedule.every().day.at("07:20").do(_threaded(job_us_etf_rs))  # 미국 업종 ETF 99개 상대강도·소르티노·정배열 — 미국 마감 뒤(약 30초)
     schedule.every().day.at("08:30").do(_threaded(job_us_etf_rs))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
     schedule.every().day.at("07:30").do(_threaded(job_us_52w))  # 미국 52주 개선 전략(52W + 성장 ETF) 백테스트·다음 거래일 목표(ETF 57개, 약 25초) — 미국 마감 뒤

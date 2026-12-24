@@ -1287,6 +1287,23 @@ def job_us_flow():
 
 
 @_job()
+def job_schedule():
+    """매일 07:15 — 주요일정: 바탕(원저자 표)에 공식 달력 · 미국 실적일 · 공시 · 뉴스에서 새 일정을 더하고 지난 일정을 내린다
+    → market_snapshot(kind='kr_schedule_live').
+
+    한국 · 미국 휴장일에도 돈다(달력은 쉬지 않는다). 약 1분. 한 곳을 못 읽으면 그 곳의 앞 회차 줄을 그대로 쓴다.
+    AI는 하루 1~3번 부른다(저녁 요약과 같은 모델)."""
+    try:
+        logging.info("🗓️ [주요일정] collect_schedule 실행 시작")
+        import collect_schedule
+        r = collect_schedule.run()
+        logging.info(f"=== [주요일정] 완료: {r['date']} {r['n']}줄 · 새로 {r['new']} ===")
+    except Exception as e:
+        logging.error(f"❌ [주요일정] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
 def job_us_inverse():
     """매일 07:35 · 08:45 — 미국 인버스 혼용 전략(QQQ · TIP 월봉 6개월선 → 상승 QQQ · QLD · SOXX / 하락 SPMO · PSQ)
     → market_snapshot(kind='us_inverse').
@@ -1701,6 +1718,7 @@ _RETRYABLE_JOBS = {
     'job_cta_kr':                   job_cta_kr,
     'job_cta_us':                   job_cta_us,
     'job_us_flow':                  job_us_flow,
+    'job_schedule':                 job_schedule,
     'job_market_summary':           job_market_summary,
     'job_collect_us_etf':           job_collect_us_etf,
     'job_sync_listed_companies':    job_sync_listed_companies,
