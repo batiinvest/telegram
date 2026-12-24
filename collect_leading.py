@@ -17,14 +17,16 @@
     평균(collect_flow_empty._rank_groups를 중분류 단위로). ⚠ 처음엔 기관+외국인 '순매수'가 플러스인 날 수로
     했는데 반도체(모멘텀 2위)가 20일 중 6일·누적 마이너스로 빠져, 원저자가 같은 시기 꼽은 반도체와 어긋났다.
     원저자는 '매수'를 본다 — 순매수 일수는 보드에 참고로만 남긴다.
-  - RS = IBD 방식: 0.4×(3개월) + 0.2×(6개월) + 0.2×(9개월) + 0.2×(12개월) 가격비율 → 전 종목 백분위 1~99.
-    KIS 주봉(수정주가) 1회 호출로 13·26·39·52주 전 종가를 얻는다.
-  ⚠ 주도 업종 기준(모멘텀·매수 각 상위 10)과 RS 공식은 원본에 수치가 없어
-    정한 값이다. 원저자의 RS 계산 코드는 멤버십 자료라 확인하지 못했다.
+  - RS = 원저자 코드 「상대강도 종목(한국)(야후활용)」 그대로(12-24): 맨스필드 = (종목 ÷ 코스피) ÷ 그 52거래일
+    평균 − 1, 0~100 눈금 = 100 ÷ (1 + e^(−x ÷ 12)), 70 이상이 강한 종목(= 평균보다 약 10.2% 위). 코스닥 종목도
+    코스피와 견준다. 시세는 매도 규칙 사실용으로 이미 받는 KIS 일봉(수정주가)이라 더 받지 않는다.
+    12-23까지의 판정일 행은 IBD 방식(3·6·9·12개월 수익률의 전 종목 순위 1~99) — rsm이 없으면 옛 식이다.
+  ⚠ 주도 업종 기준(모멘텀·매수 각 상위 10)은 원본에 수치가 없어 정한 값이다.
 
 출력
   - leading_sectors: 판정일별 중분류 28개 보드
-  - market_data.lead_flags(판정일 행): {lead, mid, rs, tv, tvu, nb, cons, nh, cl}
+  - market_data.lead_flags(판정일 행): {lead, mid, rs, rsm, tv, tvu, nb, cons, nh, cl}
+    rs = 상대강도 0~100, rsm = 눈금으로 바꾸기 전 값(코스피와 견준 힘이 52거래일 평균보다 몇 % 위인지)
     tvu = 거래대금 상위150 ∧ 당일 상승, cl = 소분류 신고가 군집(09-19 회원 영상 — 후보 A의 OR 조건)
     sv = 원저자 '일관성' 시트 매도 규칙 옆에 보여줄 사실(sell_facts — KIS 일봉·주봉, 판정 없음). 10-03 추가
     후보 판정(빈집·후보A·후보B)은 화면이 수급 위치·칸(flow_gauge)과 합쳐 계산한다(config.js flowIsEmpty·taerinEval).
@@ -58,6 +60,8 @@ CLUSTER_MIN = 3      # 신고가 군집 = 같은 WICS 소분류에서 최근 NH_
                      # (원본에 수치 없음 — "같은 색깔 종목들이 무리 지어 신고가", 09-19 회원 영상)
 CONS_DAYS = 30       # 컨센 상향으로 보는 최근 기간(달력일)
 RS_WORKERS = 8
+RS_DAYS = 52         # 상대강도 평균 기간(거래일) · RS_SCALE = 0~100 눈금의 기울기 — 둘 다 원저자 코드 값
+RS_SCALE = 12
 
 
 def _thread_client():
@@ -254,7 +258,7 @@ def sector_flows(rows: list, mid_of: dict, target: str):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  RS — IBD 방식 (KIS 주봉, 수정주가) + 종목 매도 조건 재료 (KIS 일봉·주봉)
+#  RS — 코스피 대비 맨스필드 (KIS 일봉, 수정주가) + 종목 매도 조건 재료 (KIS 일봉·주봉)
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _chart(code: str, start: str, end: str, div: str) -> list:
@@ -315,47 +319,72 @@ def sell_facts(day: list, wk: list, target: str, krx: tuple | None = None) -> di
     }
 
 
-def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None = None) -> tuple:
+def kospi_closes(sb, start: str, target: str) -> dict:
+    """코스피 일별 종가 {YYYYMMDD: 값} — KIS 지수. 못 받으면 피어앤그리드 표에 쌓인 값으로 대신한다."""
+    from collect_fear_greed import _fetch_index
+    t = target.replace('-', '')
+    try:
+        out = _fetch_index('0001', start, t)
+    except Exception as e:
+        log.warning(f'[RS] 코스피 지수 조회 오류: {e}')
+        out = {}
+    if target not in out:
+        since = f'{start[:4]}-{start[4:6]}-{start[6:]}'
+        rows = fetch_all_pages(sb.table('fear_greed_daily').select('base_date,kospi')
+                               .gte('base_date', since).lte('base_date', target).order('base_date'))
+        out = {**{r['base_date']: float(r['kospi']) for r in rows if r.get('kospi')}, **out}
+    return {d.replace('-', ''): v for d, v in out.items()}
+
+
+def mansfield_rs(day: list, kospi: dict, target: str, price: float | None = None) -> tuple | None:
+    """원저자 상대강도 → (0~100 눈금, 눈금 전 %). 코스피와 함께 거래된 날이 52일이 안 되면 None(원본도 빈칸).
+
+    day = 최근→과거 일봉, price = 판정일 정규장 종가 — KIS 당일 봉은 시간외가 섞여 종가만 바꿔 넣는다(sell_facts와 같게).
+    """
+    t = target.replace('-', '')
+    rel = []
+    for b in day:
+        if b['d'] <= t and kospi.get(b['d']):
+            rel.append((b['d'], (price if price and b['d'] == t else b['c']) / kospi[b['d']]))
+    if len(rel) < RS_DAYS or rel[0][0] != t:
+        return None
+    win = [v for _, v in rel[:RS_DAYS]]
+    raw = (win[0] / (sum(win) / RS_DAYS) - 1) * 100
+    return round(100 / (1 + math.exp(-raw / RS_SCALE)), 2), round(raw, 2)
+
+
+def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None = None,
+                kospi: dict | None = None) -> tuple:
     """종목마다 KIS 주봉(1년) + 일봉(100거래일) 한 번씩.
-    RS = IBD 원점수 → 전 종목 백분위 1~99(주봉 26주 미만 신규 상장은 제외) · 매도 규칙 사실 = sell_facts."""
+    → (상대강도 {코드: (rs, rsm)} — mansfield_rs, 매도 규칙 사실 {코드: sell_facts})"""
     end = date.today().strftime('%Y%m%d')
     w_start = (date.today() - timedelta(days=400)).strftime('%Y%m%d')
     d_start = (date.today() - timedelta(days=160)).strftime('%Y%m%d')
+    if not (kospi or {}).get(target.replace('-', '')):
+        log.error(f'[RS] {target} 코스피 종가가 없어 상대강도를 비워 둡니다')
+        kospi = {}
 
     def one(code):
-        try:
-            wk = _chart(code, w_start, end, 'W')
-        except Exception:
-            return code, None, None
         try:
             day = _chart(code, d_start, end, 'D')
         except Exception:
             day = []
+        try:
+            wk = _chart(code, w_start, end, 'W')
+        except Exception:
+            wk = []
         sv = sell_facts(day, wk, target, (krx_now or {}).get(code)) if wk else None
-        w = [b['c'] for b in wk]   # [이번 주, 1주 전, …]
-        now = price_now.get(code) or (w[0] if w else None)
-        if not now or len(w) < 27:
-            return code, None, sv
-        anchors = [(13, 0.4), (26, 0.2), (39, 0.2), (52, 0.2)]
-        num = den = 0.0
-        for k, wt in anchors:
-            if len(w) > k and w[k] > 0:
-                num += wt * (now / w[k])
-                den += wt
-        return code, (num / den if den else None), sv
+        return code, mansfield_rs(day, kospi, target, price_now.get(code)), sv
 
-    raw, sell = {}, {}
+    rs, sell = {}, {}
     t0 = time.time()
     with ThreadPoolExecutor(RS_WORKERS) as ex:
         for code, v, sv in ex.map(one, codes):
             if v is not None:
-                raw[code] = v
+                rs[code] = v
             if sv:
                 sell[code] = sv
-    order = sorted(raw, key=lambda c: raw[c])
-    n = len(order)
-    rs = {c: max(1, min(99, int(round((i + 1) / n * 99)))) for i, c in enumerate(order)} if n else {}
-    log.info(f'[RS·매도규칙] {len(codes)}종목 주봉·일봉 조회 {time.time() - t0:.0f}초 → RS {n}종목 · 매도 규칙 사실 {len(sell)}종목')
+    log.info(f'[RS·매도규칙] {len(codes)}종목 주봉·일봉 조회 {time.time() - t0:.0f}초 → RS {len(rs)}종목 · 매도 규칙 사실 {len(sell)}종목')
     return rs, sell
 
 
@@ -505,7 +534,10 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     cons = cons_up_codes(sb)
     price_now = {r['stock_code']: r['price'] for r in today if r['price']}
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
-    rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now) if rs else ({}, {})
+    rs_map, sv_map = {}, {}
+    if rs:
+        kospi = kospi_closes(sb, (date.today() - timedelta(days=160)).strftime('%Y%m%d'), target)
+        rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi)
 
     flags = {}
     for c in companies:
@@ -514,8 +546,9 @@ def run(dry: bool = False, rs: bool = True) -> dict:
             continue
         mid = mid_of.get(code)
         flags[code] = {'lead': bool(mid and board.get(mid, {}).get('leading')), 'mid': mid,
-                       'rs': rs_map.get(code), 'tv': code in tv_top, 'nb': code in nb_top,
-                       'tvu': code in tv_up, 'cl': ind_of.get(code) in clusters,
+                       'rs': rs_map.get(code, (None, None))[0], 'rsm': rs_map.get(code, (None, None))[1],
+                       'tv': code in tv_top, 'nb': code in nb_top, 'tvu': code in tv_up,
+                       'cl': ind_of.get(code) in clusters,
                        'cons': code in cons, 'nh': code in nh_today}
         if code in sv_map:
             flags[code]['sv'] = sv_map[code]   # 매도 규칙 옆 사실(sell_facts) — 내 종목 현황 '매매 규칙'
