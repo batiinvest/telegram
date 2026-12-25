@@ -16,9 +16,10 @@ dart_doc._build_kv는 한 행의 칸을 둘씩 짝지어 사전에 담는다 —
 (BeautifulSoup은 문서 크기의 20배, dart_doc._MAX_DOC_BYTES 참고).
 """
 import re
+import threading
 from html.parser import HTMLParser
 
-__all__ = ['Cell', 'Item', 'Grid', 'Text', 'Form', 'read_form']
+__all__ = ['Cell', 'Item', 'Grid', 'Text', 'Form', 'read_form', 'apart']
 
 _WS = re.compile(r'[^\S\n]+')
 _ENT = re.compile(r'&[a-zA-Z]{1,8};')
@@ -29,8 +30,28 @@ _BLANK = re.compile(r'^(?:[-–—~.\s]*|해당\s*사항\s*없음\.?|해당\s*�
 def clean_text(s: str) -> str:
     """칸·문단 글자 정리 — 줄바꿈은 살리고 나머지 공백은 하나로."""
     s = _ENT.sub(' ', (s or '').replace('\xa0', ' ').replace('\r', '\n').replace('\u200b', ''))
-    lines = [_WS.sub(' ', ln).strip() for ln in s.split('\n')]
-    return '\n'.join(ln for ln in lines if ln)
+    out, gap = [], False
+    for ln in s.split('\n'):
+        if ln := _WS.sub(' ', ln).strip():
+            if gap and out and hasattr(_seams, 'pairs'):
+                _seams.pairs.add(_seam(out[-1], ln))
+            out.append(ln)
+        gap = not ln
+    return '\n'.join(out)
+
+
+# 빈 줄은 지우지만 어디서 떨어져 있었는지는 기억한다 — '…안전성과 내약성을 평가' 다음에 한 줄 띄고 쓴
+# '제 1b상 (용량 확장 단계)'가 폭에 맞춰 끊긴 줄처럼 앞 문장에 붙었다(2026-12-24 리가켐바이오).
+_seams = threading.local()
+
+
+def _seam(above: str, below: str) -> tuple:
+    return re.sub(r'\W', '', above)[-10:], re.sub(r'\W', '', below)[:10]
+
+
+def apart(above: str, below: str) -> bool:
+    """지금 읽은 원문에서 이 두 줄 사이에 빈 줄이 있었는가"""
+    return _seam(above, below) in getattr(_seams, 'pairs', ())
 
 
 def is_blank(v: str) -> bool:
@@ -643,6 +664,7 @@ def _row_items(cells):
 def read_form(html: str, heads: bool = False) -> Form:
     """공시 원문(HTML/XML 문자열) → Form. heads: 열 이름 칸을 <TH>로 밝혀 쓰는 신고서류"""
     kind = _kind(html)
+    _seams.pairs = set()
     rd = _Reader(kind, heads)
     rd.feed(_prep(html if kind == 'krx' else _heal(html)))
     rd.close()

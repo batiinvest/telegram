@@ -16,9 +16,11 @@ from managers import market_timer, HistoryManager, get_session, safe_int
 from db_utils import fetch_all_pages as _fetch_all_pages
 from market_close import latest_full_day
 
+import dart_past
 import stock_api
 from ai_analyst import analyze_disclosure_gemini
 from dart_doc import one_disclosure
+from dart_brief import view
 from dart_layout import B, E, announced, dress, quarters, results
 from dart_parser import get_disclosure_body, get_disclosure_detail, get_audit_opinion, strip_item_emoji
 
@@ -47,8 +49,8 @@ DEFAULT_CHAT_ID = "@BatiInvestChat"
 # 키워드·필터 컨테이너는 in-place 갱신이라 from-import 참조 안전.
 # reload_flag 시 재로드 콜백(config.on_reload)은 dart_rules 모듈이 등록.
 from dart_rules import (
-    classify_disclosure, decide_targets, load_dart_filters,
-    event_fingerprint, is_secondary_earnings, is_urgent_followup,
+    classify_disclosure, decide_targets, outside_floor, load_dart_filters,
+    event_fingerprint, is_secondary_earnings, is_urgent_followup, is_minor, is_twin, twin_of,
     DART_BLACKLIST, DART_TITLE_FILTER, DART_CORP_FILTER,
     CAP_MAIN, CAP_LARGE,
 )
@@ -59,9 +61,10 @@ class DartRoutingBot:
         self.history  = HistoryManager("sent_list.txt", max_len=2000)
         self.ai_executor = ThreadPoolExecutor(max_workers=2)
         self.session = get_session()
-        self._api_fail_streak = 0       # list.json 연속 실패 카운트 (관리자 알림용)
+        self._api_fail_since = None     # list.json을 못 받기 시작한 시각 (관리자 알림용)
+        self._api_fail_told = False
         self._swept = False             # 기동 첫 사이클 복구 스윕 완료 여부
-        # 발송 실패 채널 재시도 큐: rcept_no → {targets, msg, n, desc}
+        # 발송 실패 채널 재시도 큐: rcept_no → {targets, msg, n, at, desc}
         # (구 _retry_counts: 전 채널 실패만 재시도 → 부분 실패 채널 유실 + 재파싱 낭비)
         self._pending: dict = {}
         # 일일 운영 통계 (19시 이후 요약 1회 보고)
@@ -134,6 +137,8 @@ class DartRoutingBot:
             # (2026-11-24 티엘엔지니어링 29억 등). 글에 적으려고 방금 받은 시세라 캐시에서 나온다.
             out = stock_api.get_raw_price(code) or {}
             cap = (safe_int(out.get('hts_avls')) or 0) * 100_000_000 or None
+            if cap:                     # 표를 새로 읽을 때까지 둔다 — 거르기는 조회할 때마다 다시 본다
+                self._cap_cache[code] = cap
         return cap
 
     def _has_consolidated(self, stock_code: str) -> bool:
@@ -157,14 +162,16 @@ class DartRoutingBot:
         return self._cfs_cache[code]
 
     def _trim_broadcast(self, targets: list, corp_name: str, stock_code: str,
-                        report_nm: str, detail: str, level: str, comp_chat) -> list:
+                        report_nm: str, detail: str, level: str, comp_chat, head: str = '') -> list:
         """산업·메인 방송에서 ①연결 실적 회사의 별도·자회사 잠정실적 ②다른 회사가 이미 보낸 같은 사건
         (지주·자회사 공시) ③같은 회사 긴급의 후속 안내(메인)를 뺀다. 기업방은 늘 그대로.
+        head = 새 글의 결론 줄 — 자회사 공시와 결론이 같으면 같은 사건으로 본다(twin_of).
         정책은 dart_rules 순수 함수, 여기는 하루치 상태만 들고 있다(2026-10-28 점검)."""
         now = time.time()
         self._bcast_seen = {k: v for k, v in self._bcast_seen.items() if now - v[1] < 86400}
         self._main_urgent = {k: v for k, v in self._main_urgent.items() if now - v < 6 * 3600}
         fp = event_fingerprint(report_nm, detail)
+        twins, who = twin_of(report_nm, corp_name, head)
         secondary = ('잠정' in report_nm) and is_secondary_earnings(report_nm, self._has_consolidated(stock_code))
         out = []
         for t in targets:
@@ -176,6 +183,9 @@ class DartRoutingBot:
             seen = self._bcast_seen.get((t, fp)) if fp else None
             if seen and seen[0] != corp_name:
                 continue
+            twin = next(filter(None, (self._bcast_seen.get((t, k)) for k in twins)), None)
+            if twin and is_twin(twin[2], who):
+                continue
             if (t == DEFAULT_CHAT_ID and level == 'urgent' and is_urgent_followup(report_nm)
                     and corp_name in self._main_urgent):
                 continue
@@ -183,6 +193,8 @@ class DartRoutingBot:
         for t in out:
             if fp and t != comp_chat:
                 self._bcast_seen.setdefault((t, fp), (corp_name, now))
+            for k in twins if t != comp_chat else ():
+                self._bcast_seen.setdefault((t, k), (corp_name, now, who))
             if t == DEFAULT_CHAT_ID and level == 'urgent':
                 self._main_urgent[corp_name] = now
         if len(out) < len(targets):
@@ -358,62 +370,55 @@ class DartRoutingBot:
             )
             stock_api.send_telegram(chat_id, msg)
 
-    def get_emoji(self, title: str) -> str:
-        t = title.replace(" ", "")
-        if any(x in t for x in ["거래정지", "횡령", "배임", "소송", "불성실", "상장폐지"]): return "🚨"
-        if any(x in t for x in ["공급계약", "수주", "무상증자", "최대주주변경", "공개매수"]): return "📈"
-        if any(x in t for x in ["유상증자", "전환사채", "CB", "BW", "신주인수권"]): return "💰"
-        if any(x in t for x in ["주식등의대량보유", "임원", "주요주주", "소유상황"]): return "📊"
-        if any(x in t for x in ["사업보고서", "분기보고서", "잠정실적"]): return "📘"
-        return "📄"
-
     def _get_company_chat_id(self, corp_name: str, stock_code: str = "") -> str | None:
         """stock_api.get_company_chat_id()로 위임 (모든 파일 공통 사용)"""
         return stock_api.get_company_chat_id(corp_name, stock_code)
 
-    def _build_msg(self, corp_name, report_nm, rcept_no, stock_code, prefix="", body=""):
-        emoji       = self.get_emoji(report_nm)
-        # 배지([주요]·[긴급]·[시장속보])가 있으면 종류 이모지는 뺀다 — '📌 [주요] 📄 [SK하이닉스]'처럼
-        # 머리에 이모지가 겹쳤다(10-28). 배지 없는 보통 공시만 종류 이모지로 머리를 단다.
-        if prefix:
-            emoji = ""
+    def _build_msg(self, corp_name, report_nm, rcept_no, stock_code, body=""):
+        """알림 글 — 회사 · 결론 · 시세 / 공시 이름 / 본문 / 접은 본문 / 링크 (자리는 dart_brief.view가 고른다)
+        회사 이름 앞에는 등급([주요]·[긴급]·[시장속보])도 그림도 붙이지 않는다(12-25 사용자 요청)."""
         link        = f"http://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}"
         target_code = COMPANY_CODES.get(corp_name, stock_code)
         price_info  = stock_api.get_stock_price(target_code)
-        stock_msg   = f"<b>{price_info}</b>\n" if price_info else ""
-        # 외부 데이터(DART 본문·기업명·공시명)는 원문 XML/특수문자(<,>,&)를
-        # 포함할 수 있어 HTML parse_mode를 깨뜨림(예: <?xml → 400 발송실패) → 이스케이프.
-        corp_esc    = html.escape(corp_name or "", quote=False)
-        # 본문 항목마다 앞에 붙던 이모지는 빼서 읽기 쉽게(10-08 사용자 요청) — 제목·링크 줄, 등락 🔴/🔵는 유지.
-        # 굵은 이름은 dart_layout이 제어문자로 표시해 두고, 이스케이프한 뒤 여기서 <b>로 바꾼다(한 줄 안에서 열고 닫힌다).
-        body        = html.escape(strip_item_emoji(body), quote=False).replace(B, "<b>").replace(E, "</b>") if body else ""
-        body_block  = f"\n\n{body}" if body else ""
-        # DART report_nm에 과도한 공백이 포함되는 경우 정규화 · '[기재정정]단일…'은 한 칸 띄운다
-        report_nm_clean = html.escape(re.sub(r'^(\[[^\]]+\])(?=\S)', r'\1 ', re.sub(r'\s+', ' ', report_nm).strip()), quote=False)
-        head = f"{prefix}{emoji} " if emoji else prefix
-        return (
-            f"{head}<b>[{corp_esc}]</b>\n"
-            f"{stock_msg}{report_nm_clean}{body_block}\n\n"   # 본문↔링크 빈 줄 (가독성)
-            f"🔗 <a href='{link}'>공시 원문</a> | "
-            f"📈 <a href='https://finance.naver.com/item/main.nhn?code={target_code}'>네이버</a>"
-        )
+        # 본문 항목마다 앞에 붙던 이모지는 빼서 읽기 쉽게(10-08 사용자 요청) — 링크 줄과 등락 🔴/🔵는 유지.
+        v = view(strip_item_emoji(body or ""), report_nm, corp_name or "", price_info or "")
 
-    _MAX_PAGES         = 3    # 평시 캡 — 100건×3페이지, 분당 300건 폭주까지 커버
+        def rich(s):
+            """외부 데이터(DART 본문·기업명·공시명)의 <,>,&를 이스케이프하고(안 하면 <?xml 같은 글에 400 발송실패)
+            dart_layout이 제어문자로 표시해 둔 굵은 이름을 <b>로 바꾼다(한 줄 안에서 열고 닫힌다)."""
+            return html.escape(s, quote=False).replace(B, "<b>").replace(E, "</b>")
+
+        return "\n\n".join(filter(None, (
+            f"<b>[{rich(corp_name or '')}]</b>\n<b>{rich(v.head)}</b>" + (f"\n{price_info}" if price_info else ""),
+            rich(v.name),
+            rich(v.top),
+            f"<blockquote expandable>{rich(v.fold)}</blockquote>" if v.fold else "",
+            f"🔗 <a href='{link}'>공시 원문</a> | "
+            f"📂 <a href='https://dart.fss.or.kr/html/search/SearchCompany_M2.html?textCrpNM={target_code}'>지난 공시</a> | "
+            f"📈 <a href='https://finance.naver.com/item/main.nhn?code={target_code}'>네이버</a>")))
+
+    _MAX_PAGES         = 3    # 평시 캡 — 100건×3페이지, 한 번에 300건 폭주까지 커버
     _MAX_PAGES_STARTUP = 30   # 기동 첫 사이클 캡 — 중단·장애 시간대 복구 스윕용
+    _POLL_SEC          = 15   # 목록 조회 간격 — 하루 약 2,900번(한도 2만). 60초일 때 다른 공시 채널보다 가운데 값 31초 늦었다(12-25)
+    _RETRY_SEC         = 60   # 못 보낸 방에 다시 보내는 간격
+    _API_FAIL_MIN      = 10   # 목록을 이만큼 못 받으면 관리자에게
 
     def _note_api_failure(self, detail: str):
-        """list.json 오류 로그 + 연속 실패 누적 시 관리자 1회 알림.
+        """list.json 오류 로그 + 10분 이어지면 관리자 1회 알림.
         (구: 오류 status 무로그 break — 쿼터초과·키만료로 수집이 전면
          중단돼도 heartbeat는 정상이라 탐지 불가했음)"""
-        self._api_fail_streak += 1
-        logging.error(f"❌ [공시] list.json 오류 ({self._api_fail_streak}연속): {detail}")
-        if self._api_fail_streak == 10:
+        now = time.time()
+        self._api_fail_since = self._api_fail_since or now
+        mins = (now - self._api_fail_since) / 60
+        logging.error(f"❌ [공시] list.json 오류 ({mins:.0f}분째): {detail}")
+        if mins >= self._API_FAIL_MIN and not self._api_fail_told:
+            self._api_fail_told = True
             try:
                 from telegram_utils import get_admin_chat_id
                 admin = get_admin_chat_id()
                 if admin:
                     stock_api.send_telegram(
-                        admin, f"🚨 <b>[공시봇]</b> DART 수집 10분 연속 실패\n└ {detail}")
+                        admin, f"🚨 <b>[공시봇]</b> DART 수집 {self._API_FAIL_MIN}분 연속 실패\n└ {detail}")
             except Exception:
                 logging.exception("⚠️ [공시] 관리자 알림 발송 실패")
 
@@ -449,7 +454,7 @@ class DartRoutingBot:
             if status not in ("000", "013"):   # 013 = 조회 데이터 없음 (정상)
                 self._note_api_failure(f"status={status} {data.get('message', '')}")
                 break
-            self._api_fail_streak = 0
+            self._api_fail_since, self._api_fail_told = None, False
             if status == "013":
                 break
             page_items = data.get("list", [])
@@ -505,9 +510,12 @@ class DartRoutingBot:
         is_global_important = (any(k in report_nm for k in GLOBAL_IMPORTANT_KEYWORDS)
                                and '지정우려' not in report_nm)
 
-        # ④ 내 종목도 아니고 전체 중요 공시도 아니면 스킵
-        if not is_my_stock and not is_global_important:
-            return 'ignored'
+        # ④ 내 종목도 아니고 전체 중요 공시도 아니면, 큰 회사의 주요 공시만 메인 방으로 — 기준은 outside_floor
+        main_only = not is_my_stock and not is_global_important
+        if main_only:
+            floor = outside_floor(report_nm)
+            if not floor or (self._get_cap(stock_code) or 0) < floor:
+                return 'ignored'
 
         # ⑤ 공시 중요도 분류
         level = classify_disclosure(report_nm)
@@ -527,19 +535,7 @@ class DartRoutingBot:
                 logging.warning(f"🚨 [공시] 감사의견 비적정({opinion}) → 긴급 승격: {corp_name}")
 
         # ── 메시지 생성 ──
-        is_market_wide = not is_my_stock and is_global_important
-        # 배지는 하나만 — 시장속보와 등급을 겹쳐 붙이면 제목 앞이
-        # "🔥[시장속보] 📌[주요] 📈" 3중이 돼 가독성이 떨어짐.
-        # 시장속보 자체가 '전체 중요 공시'라 주요 배지는 흡수하고, 긴급만 병기.
-        if is_market_wide:
-            prefix = ("🚨 <b>[속보·긴급]</b> " if level == 'urgent'
-                      else "🔥 <b>[시장속보]</b> ")
-        elif level == 'urgent':
-            prefix = "🚨 <b>[긴급]</b> "
-        elif level == 'major':
-            prefix = "📌 <b>[주요]</b> "
-        else:
-            prefix = ""
+        is_market_wide = not is_my_stock
         # 옛 글(detail)은 같은 사건 판정이 읽고, 방에는 새 배치(body)를 보낸다. 배치를 못 만들면 옛 글을 같은 모양으로.
         detail = get_disclosure_detail(rcept_no, report_nm)
         body = get_disclosure_body(rcept_no, report_nm) or dress(detail)
@@ -570,7 +566,12 @@ class DartRoutingBot:
             fin = self._periodic_financials_summary(stock_code, report_nm)
             if fin:
                 body = f"{body}\n\n{fin}".strip()
-        msg = self._build_msg(corp_name, report_nm, rcept_no, stock_code, prefix, body)
+        body = dart_past.add(body, item)             # 지난 1년 공급계약 · 지난 3년 증자·사채
+        msg = self._build_msg(corp_name, report_nm, rcept_no, stock_code, body)
+        head = html.unescape(re.sub(r'<[^>]+>', '', msg.split('\n')[1]))      # 결론 줄
+        if main_only and is_minor(head, self._get_cap(stock_code)):
+            self.history.add(rcept_no)
+            return 'filtered'
 
         # ── 채널 라우팅 — 정책은 dart_rules.decide_targets (순수 함수) ──
         industry = COMPANY_TO_INDUSTRY.get(corp_name)
@@ -578,7 +579,7 @@ class DartRoutingBot:
         _cid     = self._get_company_chat_id(corp_name, stock_code)
         cap      = self._get_cap(stock_code)
 
-        targets = decide_targets(
+        targets = [DEFAULT_CHAT_ID] if main_only else decide_targets(
             level,
             main_chat=DEFAULT_CHAT_ID,
             ind_chat=_ind_cid,
@@ -588,17 +589,17 @@ class DartRoutingBot:
             cap_ok_main=(cap is None or cap >= CAP_MAIN),
             cap_ok_large=(cap is not None and cap >= CAP_LARGE),
         )
-        targets = self._trim_broadcast(targets, corp_name, stock_code, report_nm, detail, level, _cid)
+        targets = self._trim_broadcast(targets, corp_name, stock_code, report_nm, detail, level, _cid, head=head)
 
         results = [stock_api.send_telegram(t, msg) for t in targets]
         failed  = [t for t, ok in zip(targets, results) if not ok]
 
-        # 실패 채널만 재시도 큐 등록 — 사이클마다 재발송, 최대 3회 (H-2)
+        # 실패 채널만 재시도 큐 등록 — 1분마다 재발송, 최대 3회 (H-2)
         # 이력은 아래서 즉시 기록: 재파싱·성공 채널 중복 발송 없이 실패분만 복구
         if failed:
             if len(self._pending) < 50:   # 장애 폭주 시 무한 성장 방지
                 self._pending[rcept_no] = {
-                    "targets": failed, "msg": msg, "n": 0,
+                    "targets": failed, "msg": msg, "n": 0, "at": time.time() + self._RETRY_SEC,
                     "desc": f"{corp_name} {report_nm[:30]}",
                 }
             logging.warning(f"⚠️ [공시] {len(failed)}/{len(targets)}채널 발송 실패 "
@@ -637,10 +638,10 @@ class DartRoutingBot:
         return 'fail' if (targets and not any(results)) else 'sent'
 
     def _flush_retries(self):
-        """발송 실패 채널 재시도 — 사이클당 1회, 항목당 최대 3회 후 포기."""
+        """발송 실패 채널 재시도 — 항목마다 1분 간격, 최대 3회 후 포기."""
         for rcept_no in list(self._pending):
             ent = self._pending.get(rcept_no)
-            if not ent:
+            if not ent or time.time() < ent["at"]:
                 continue
             still = [t for t in ent["targets"] if not stock_api.send_telegram(t, ent["msg"])]
             ent["n"] += 1
@@ -651,7 +652,7 @@ class DartRoutingBot:
                 logging.error(f"❌ [공시] 재시도 3회 실패 — 포기 ({len(still)}채널): {ent['desc']}")
                 self._pending.pop(rcept_no, None)
             else:
-                ent["targets"] = still
+                ent["targets"], ent["at"] = still, time.time() + self._RETRY_SEC
                 logging.warning(f"⚠️ [공시] 재시도 {ent['n']}/3 — 잔여 {len(still)}채널: {ent['desc']}")
             time.sleep(1)
 
@@ -749,11 +750,12 @@ class DartRoutingBot:
                     d = self._day_stats
                     d["sent"] += st["sent"]; d["filtered"] += st["filtered"]
                     d["fail"] += st["fail"]; d["err"] += st["err"]
-                    time.sleep(60)
+                    time.sleep(self._POLL_SEC)
                 except Exception:
                     logging.exception("❌ [공시] 사이클 실패")
                     time.sleep(60)
             else:
+                self._api_fail_since = None      # 밤새 쉬는 시간은 '이어서 실패'로 세지 않는다
                 time.sleep(600)
 
 

@@ -291,17 +291,17 @@ def parse_preliminary_earnings(kv: dict) -> list:
     # 단위 감지 — 서식이 억원/백만원/천원/원 중 선택. 구: 백만원 고정 →
     # 억원으로 보고하는 대형사(HD현대중공업 등)가 100배 축소 발송되던 버그.
     _unit_mult = 1_000_000   # 기본 백만원 (단위 미표기 시 종전 동작 유지)
-    _UNIT_MULT = {'억원': 100_000_000, '백만원': 1_000_000, '천원': 1_000, '원': 1}
+    _UNIT_MULT = {'조원': 1_000_000_000_000, '억원': 100_000_000, '백만원': 1_000_000, '천원': 1_000, '원': 1}      # 조원: 삼성전자·POSCO홀딩스
     for _k, _v in kv.items():
-        m = re.search(r'단위\s*[:：]?\s*(억원|백만원|천원|원)', f'{_k} {_v}')
+        m = re.search(r'단위\s*[:：]?\s*(조원|억원|백만원|천원|원)', f'{_k} {_v}')
         if m:
             _unit_mult = _UNIT_MULT[m.group(1)]
             break
 
     def _fmt_amt(v: str) -> str:
         try:
-            n = int(v.replace(',', ''))
-            return ('-' if n < 0 else '') + _fmt_amount(str(abs(n) * _unit_mult))
+            n = round(float(v.replace(',', '')) * _unit_mult)
+            return ('-' if n < 0 else '') + _fmt_amount(str(abs(n)))
         except (ValueError, AttributeError):
             return v
 
@@ -464,9 +464,9 @@ def extract_preliminary_current(kv: dict) -> dict | None:
                 year, q = int(mm2.group(1)), int(mm2.group(2)); break
 
     _unit_mult = 1_000_000
-    _UM = {'억원': 100_000_000, '백만원': 1_000_000, '천원': 1_000, '원': 1}
+    _UM = {'조원': 1_000_000_000_000, '억원': 100_000_000, '백만원': 1_000_000, '천원': 1_000, '원': 1}
     for _k, _v in kv.items():
-        mu = re.search(r'단위\s*[:：]?\s*(억원|백만원|천원|원)', f'{_k} {_v}')
+        mu = re.search(r'단위\s*[:：]?\s*(조원|억원|백만원|천원|원)', f'{_k} {_v}')
         if mu:
             _unit_mult = _UM[mu.group(1)]; break
 
@@ -486,7 +486,7 @@ def extract_preliminary_current(kv: dict) -> dict | None:
             k1 = items[idx + 1][0]
             if _IS_NUM.match(k1):
                 try:
-                    out[_MAP[k]] = int(k1.replace(',', '')) * _unit_mult
+                    out[_MAP[k]] = round(float(k1.replace(',', '')) * _unit_mult)
                 except ValueError:
                     pass
     return out if any(x in out for x in ('revenue', 'operating_profit', 'net_income')) else None

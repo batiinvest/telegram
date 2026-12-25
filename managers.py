@@ -1,6 +1,7 @@
 # managers.py
 import json
 import os
+import re
 import logging
 import requests
 import time
@@ -405,6 +406,13 @@ class TelegramBotManager:
                 cur = f"{cur}\n{line}" if cur else line
         if cur:
             chunks.append(cur)
+        # 인용(접은 글)이 경계에 걸리면 조각마다 닫고 다시 연다 — 한쪽 태그만 남은 조각은 텔레그램이 거절한다
+        opened = ""
+        for i, chunk in enumerate(chunks):
+            chunk = opened + chunk
+            last = (re.findall(r"</?blockquote[^>]*>", chunk) or [""])[-1]
+            opened = "" if last.startswith("</") else last
+            chunks[i] = chunk + ("</blockquote>" if opened else "")
         return chunks
 
     def send_message(self, chat_id: str, text: str, preview: bool = False, keyboard: Dict = None) -> bool:

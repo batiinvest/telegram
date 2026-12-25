@@ -17,7 +17,7 @@ import re
 from collections import Counter
 from datetime import date
 
-from dart_form import HANGUL_NO as _ORDER, Grid, Item, Text, is_blank, read_form
+from dart_form import HANGUL_NO as _ORDER, Grid, Item, Text, apart, is_blank, read_form
 
 __all__ = ['render', 'dress', 'quarters', 'results', 'announced', 'B', 'E']
 
@@ -124,7 +124,7 @@ def _units(text: str) -> str:
     return re.sub(r'\s+', '', m.group(1)) if m else ''
 
 
-_SCALE = {'천원': 10**3, '백만원': 10**6, '억원': 10**8, '십억원': 10**9, '원': 1}
+_SCALE = {'천원': 10**3, '백만원': 10**6, '억원': 10**8, '십억원': 10**9, '조원': 10**12, '원': 1}
 _CURRENCY = {'USD': '달러', 'US$': '달러', '달러': '달러', 'EUR': '유로', '유로': '유로', 'JPY': '엔', '엔': '엔',
              'CNY': '위안', '위안': '위안'}
 # 한 주·한 좌 값은 줄여 적지 않는다('1주당 1,250,000원')
@@ -380,6 +380,7 @@ def paragraphs(text: str) -> list:
     text = _NTH_OF.sub(r'\1 ', _PRIVATE.sub('', text).replace('ㆍ', '·'))
     lines = [ln.strip() for ln in _unglue(text).split('\n')]
     lines = [re.sub(r'^(?:[-=]+\s*>|⇒|▷|➔|➡)\s*(?=\S)', '→ ', ln) for ln in lines]
+    lines = [re.sub(r'^\(\s*((?:변경|정정|개정)\s*[전후])\s*\)$', r'\1 :', ln) for ln in lines]      # 앞줄에 붙이면 '… 매 결산기말(12월 31일) (변경 후)'처럼 뜻이 뒤집힌다
     lines = [_STOP + ln if _KEPT.match(ln) or _TAKEN.match(ln) else ln for ln in lines]
     lines = [re.sub(r'(?<=[다음임함됨]\.)\s*\(\s*단위\s*[:：][^)]*\)$', '', ln) for ln in lines]      # 다음 표의 단위가 문장 끝에 붙은 것
     lines = [ln for i, ln in enumerate(lines) if not _CHAFF.match(ln) and not (i and (re.search(r'[다음임함됨]\.$', lines[i - 1]) or _CHAFF.match(lines[i - 1])) and re.match(r'^\(\s*단위\s*[:：][^)]*\)$', ln))]
@@ -416,7 +417,7 @@ def paragraphs(text: str) -> list:
             out.append([out[-1][0] if out and stack not in ([], [''], ['title']) else 0, ln.strip('<> '), True])
             stack, prev = stack if stack not in ([], ['']) else ['title'], ln
             continue
-        if out and re.match(r'^(?:니다|습니다|입니다|합니다|다)\s*\.', ln) and not (ln[0] == '다' and last == '나') and not _SENT_END.search(out[-1][1]):
+        if out and re.match(r'^(?:니다|습니다|입니다|합니다|다)\s*\.', ln) and not (ln[0] == '다' and (last == '나' or apart(prev, ln))) and not _SENT_END.search(out[-1][1]):
             out[-1][1] += ln
             prev = ln
             continue
@@ -456,6 +457,8 @@ def paragraphs(text: str) -> list:
             if _NAMED_ROW.match(prev) and _NAMED_ROW.match(ln) and not _open(out[-1][1]):
                 wrapped = None                   # '선금 : 7,234,080,000' 다음 줄의 '중도금(1차) : 3,778,762,600'
             cut = wrapped is not None and _width(prev) + 1 + _width(ln.split()[0]) > full and re.search(r'(?<![다요음임함됨])\s?\([^()]*\)$', prev) and re.match(r'^[가-힣]+(?:을|를|은|는|이|가|의|에|와|과|로)\s', ln)
+            if apart(prev, ln) and not _GOES_ON.search(prev) and not _open(out[-1][1]):
+                broke = True                     # 원문에 빈 줄이 있던 자리 — 폭에 맞춰 끊은 줄이 아니다
             if not broke and (cut or wrapped and not _SENT_END.search(out[-1][1]) and not re.search(r'개\s?요$', out[-1][1])):
                 out[-1][1] += ' ' + body
                 prev = ln
@@ -1716,6 +1719,7 @@ def _prose_changes(old: str, new: str, label: str = '') -> list:
             out.append((True, j1, ('후: ' if i1 < i2 else '(추가) ') + ' / '.join(p[1] for p in b[j1:j2]), ''))
             out += [(True, j, '', b[j][2]) for _, j, _ in got]
             continue
+        olds = [i for i in olds if len(ka[i]) < 15 or not any(ka[i] in k for k in kb[j1:j2])]      # 다른 문단에 합쳐 적은 것은 빠진 것이 아니다
         for _, j, was in got:
             t = b[j][1]
             added = '(추가) ' if a and not was and not any(ga[i] == gb[j] for i in olds) else ''      # 옛 글은 모두 짝이 있는데 더 적힌 문단
@@ -2110,6 +2114,9 @@ def _this_time(text: str, day: str) -> tuple:
     return (now[-1] if now else ''), len(parts) // 2 - len(now)
 
 
+_MORE = re.compile(r'^(.*?[가-힣A-Za-z)]) ([^\d\s].{3,}) → \2[,\s]+(?=[^\d\s])(.{4,})$')      # 새 값이 옛 값 뒤에 덧붙은 것뿐인 줄
+
+
 def amendment(doc: Doc, out: Out, names=None):
     """정정 공시의 머리 — 사유와 바뀐 항목. 쓴 항목은 모두 used로 표시한다."""
     offer = bool(_OFFER.search(doc.report_nm))
@@ -2249,6 +2256,7 @@ def amendment(doc: Doc, out: Out, names=None):
             continue                             # 확정 금액 = 총액이면, 같은 글을 고친 항목이 둘이면 한 번만
         if line:
             depth = len(line) - len(line.lstrip('\t'))
+            line = _MORE.sub(r'\1에 추가: \3', line)
             if above and depth > 1:
                 out.bullet(above, 1)
             above = ''
@@ -2601,6 +2609,54 @@ def _subsidiary(d: Doc, o: Out):
             o.kv(who, name + (f' ({biz})' if biz and len(biz) < 60 else ''))
 
 
+# 칸은 비우고 참고사항에만 적은 것 — '계약기간은 실착공일로부터 51개월입니다.' '당사는 계약상대의 주요주주임'
+_TERM = re.compile(r'(?:^(?:상기|본)?\s*(?:본\s*)?(?:계약의\s*)?["\'‘“]?|\s)((?:계약|공사|용역|납품|임대)\s*기간)["\'’”]?\s*[은는]\s+((?:(?!기간)[^.\n]){2,60}?(?:개월|년|일)(?:\s*간)?(?:\s*\([^()]*\))?)\s*(?:입니다|임)?\W*$')
+_WHOSE = re.compile(r'^(?:계약\s*상대(?:방)?\s*관련\s*,?\s*)?당사는\s*(?:상기\s*)?["\'‘“]?계약\s*상대(?:방)?["\'’”]?의\s*((?:주요|최대)\s*주주|계열\s*회사|자회사|종속\s*회사|관계\s*회사)(?:임|입니다)\W*$')
+
+
+def _from_note(d: Doc, o: Out, rx):
+    """참고사항에서 rx에 맞는 문장을 찾는다. 문장 전체가 그 내용이면 참고사항에서는 되풀이하지 않는다."""
+    f = d.find(r'투자판단')
+    for _, t in paragraphs(f.value) if f else []:
+        m = rx.search(t)
+        if m:
+            if not m.start():
+                o.shown.add(re.sub(r'\W+', '', t))
+            return m
+    return None
+
+
+# 여럿이 함께 맡은 계약은 계약금액 칸에 그중 우리 몫만 적고, 그 사실은 참고사항에만 적는다 —
+# '총계약금액 174,901,516,688원 중 당사지분 75%' · '당사분(70%)' · '당사가 할당받은 약 80%의 지분율' · '총 계약금액은 …원이며 당사 지분은 …원'
+_SHARE = re.compile(r'당사\s*(?:의\s*)?(?:계약\s*|공사\s*|도급\s*|참여\s*)?(?:지분(?:율|률)?|분|몫)\s*(?:은|는|이|인)?\s*[(:]?\s*(?:JV\S*\s*협약에\s*따른\s*)?(?:약\s*)?([\d.]+)\s*%'
+                    r'|당사가\s[^.%\n]{0,12}?([\d.]+)\s*%의\s*지분|전체적인\s*계약\s*지분은\s*(?:약\s*)?([\d.]+)\s*%'
+                    r'|중\s*([\d.]+)\s*%의\s*수급\s*비율|이\s*중\s[^%\n]{2,20}?의\s*지분은\s*(?:약\s*)?([\d.]+)\s*%')
+_SHARE_WON = re.compile(r'(?:총|전체)\s*\S{0,4}금액[은는]?\s*([\d,]{9,})\s*원\s*이?며?,?\s*당사\s*(?:지분|분|몫)[은는]?\s*([\d,]{9,})\s*원')
+_NOT_SHARE = re.compile(r'보유|주주|주식|출자|종속\s*회사')
+_SUMS = re.compile(r'([\d,]{4,}(?:\.\d+)?|\d[\d.]*)\s*(원|천원|백만원|억원)')
+
+
+def _our_share(d: Doc, amount) -> str:
+    """'75% (전체 계약금액 1,749억원)' — 우리 몫만 적은 계약금액이 전체로 읽히지 않게 한다(2026-12-24 HDC 1조 333억원은 28% 몫).
+    전체 금액은 몫을 곱해 계약금액이 나오는 숫자가 참고사항에 있을 때만 적는다."""
+    f, own = d.find(r'투자판단'), num(amount.value) if amount else None
+    if not f or not own:
+        return ''
+    m = _SHARE_WON.search(f.value)
+    if m and abs(num(m[2]) - own) <= own * 0.02 and num(m[1]) > own * 1.01:
+        return f'{round(own / num(m[1]) * 100, 1):g}% (전체 계약금액 {won(num(m[1]))})'
+    m = next((m for _, t in paragraphs(f.value) for m in _SHARE.finditer(t) if not _NOT_SHARE.search(t)), None)
+    pct = float(next(g for g in m.groups() if g).strip('.') or 0) if m else 0
+    if not 0 < pct < 99.5:
+        return ''
+    sums = [num(n) * _SCALE[u] for n, u in _SUMS.findall(f.value) if num(n)]
+    for tax, note in ((1, ''), (1.1, ', 부가세 포함')):
+        whole = next((s for s in sums if s > own and abs(s * pct / 100 / tax - own) <= own * 0.01), 0)
+        if whole:
+            return f'{pct:g}% (전체 계약금액 {won(whole)}{note})'
+    return f'{pct:g}% (계약금액은 이 지분만큼의 금액)'
+
+
 def _yes(d: Doc, pat: str):
     """예/아니오 항목 → True · False · None(항목 없음)"""
     f = d.take(pat)
@@ -2625,14 +2681,20 @@ def contract(d: Doc, o: Out):
     if sales and ratio:
         text += f' (최근 매출액 {sales}의 {ratio})'
     o.kv('계약금액', text)
+    o.kv('공사 지분' if '공사' in kind + what else '계약 지분', _our_share(d, amount))
     if not (sales and ratio):
         o.kv('최근 매출액', sales)
         o.kv('매출액 대비', ratio)
     who = d.raw(r'^계약상대방?$').replace('\n', ' ')
     rel = d.val(r'회사와의관계$')
-    o.kv('계약 상대', (who or secret) + (f' ({rel})' if rel and not re.match(r'^(?:관계\s*없음|해당\s*없음|없음|기타$)', rel) else ''))
+    if not rel or re.match(r'^(?:관계\s*없음|해당\s*없음|없음|기타$)', rel):
+        m = _from_note(d, o, _WHOSE)
+        rel = f"당사가 {re.sub(chr(32), '', m[1])}" if m else ''
+    o.kv('계약 상대', (who or secret) + (f' ({rel})' if rel else ''))
     biz, their = d.raw(r'^계약상대방?>주요사업$|주요사업$').replace('\n', ' '), d.val(r'^계약상대방?>최근매출액$')
-    o.kv('계약기간', period(d.raw(r'^계약기간>시작일$'), d.raw(r'^계약기간>종료일$')))
+    span = period(d.raw(r'^계약기간>시작일$'), d.raw(r'^계약기간>종료일$'))
+    m = None if span else _from_note(d, o, _TERM)
+    o.kv(re.sub(r'\s+', '', m[1]) if m else '계약기간', re.sub(r'(?<=[^\s(])\(', ' (', m[2]) if m else span)
     o.gap()
     o.kv('계약일', d.val(r'^계약\(수주\)일자?$'))
     o.kv('공급지역', d.val(r'^판매·공급지역$'))
@@ -2652,6 +2714,13 @@ def contract(d: Doc, o: Out):
     if hold or until:
         o.gap()
         o.kv('공시 유보', ', '.join(x for x in (until and f'{until}까지', re.sub(r'\s+', ' ', hold)) if x))
+
+
+def contract_facts(html: str, report_nm: str) -> tuple:
+    """공급계약 공시의 (계약금액(원), 계약 상대) — 지난 계약을 모을 때 쓴다(dart_past). 밝히지 않은 것은 None · ''"""
+    d = Doc(read_form(html).nodes, report_nm, 'krx')
+    f = d.find(r'계약내역>계약금액(?:총액)?$') or d.find(r'확정계약금액$')
+    return (num(f.value) or None if f else None), d.raw(r'^계약상대방?$').replace('\n', ' ')
 
 
 def _cell(row: dict, pat: str) -> str:
@@ -3944,11 +4013,13 @@ def _preferred(d: Doc, o: Out):
 
 
 def _price_table(d: Doc):
+    """기준주가 산정표(1개월·1주일·최근일 가중평균) — 결과는 앞에 적었으므로 이름만 남긴다."""
     for n in d.nodes:
-        if isinstance(n, (Item, Text)) and not n.used and re.match(r'^(?:\d{4}\s*[년.\-]\s*\d{1,2}\s*[월.\-]\s*\d{1,2}\s*일?|합\s*계)\s+[\d,]+\s+[\d,]{6,}\s*-?$', (n.value if isinstance(n, Item) else n.text).strip()):
+        if isinstance(n, Item) and n.path and re.match(r'^합\s*계$', n.path[-1]) and re.match(r'^[\d,]+\s+[\d,]{6,}\s*-?$', n.value.strip()):
+            n.used = True                        # 산정표의 합계 줄만 항목으로 떨어져 나온 것
+        elif isinstance(n, (Item, Text)) and not n.used and re.match(r'^(?:\d{4}\s*[년.\-]\s*\d{1,2}\s*[월.\-]\s*\d{1,2}\s*일?|합\s*계)\s+[\d,]+\s+[\d,]{6,}\s*-?$', (n.value if isinstance(n, Item) else n.text).strip()):
             n.used = True
             d.note('발행가액 산정표')
-    """기준주가 산정표(1개월·1주일·최근일 가중평균) — 결과는 앞에 적었으므로 이름만 남긴다."""
     for i, g in enumerate(d.nodes):
         if isinstance(g, Grid) and not g.used and any('가중산술평균주가' in re.sub(r'\s+', '', h) for h in g.head):
             g.used = True
@@ -6421,38 +6492,43 @@ def _told(d: Doc):
 
 
 def _result_rows(tables) -> tuple:
-    """잠정실적 표 → ({'당기실적': (시작, 끝), …}, [('누계'|'', 묶음, 이름, 값들, 위 이름)], 단위 배수)"""
-    spans, blocks, k, on, group, parent = {}, [], 1, False, '', ''
+    """잠정실적 표 → ({'당기실적': (시작, 끝), …}, [('누계'|'', 묶음, 이름, 값들, 위 이름, 금액 배수, 금액이 아닌 단위)])
+    ⚠️ 단위는 줄마다 — 앞 표는 백만원, 다음 표는 천톤인 공시가 있다(한국가스공사 20261210800127)"""
+    spans, blocks, k, unit, on, group, parent, sofar = {}, [], 1, '', False, '', '', False
     for rows in tables:
         for cells in rows:
             names, values = _line_of(cells)
             flat, whole = re.sub(r'\s+', '', ''.join(names)), re.sub(r'\s+', '', ''.join(t for t, _ in cells))
             if re.match(r'^(?:당기|전기|전년동기|당기누계)실적$', flat) and values and re.match(r'\d{4}', values[0]):
                 spans[flat] = (dates(values[0]), dates(values[-1]))
-            u = re.search(r'단위[:：]?([^,\s)]+)', whole) or re.search(r'^구분\(([^,)]+)', whole)
-            k = _SCALE.get(u.group(1), k) if u else k
+            told = re.search(r'단위[:：]?\(?([^,\s()]+)', whole)
+            u = told or re.search(r'^구분[:：]?\(([^,)]+)', whole)
+            if u and u[1] in _SCALE:
+                k, unit = _SCALE[u[1]], ''
+            elif u and (told or _own_unit(f'({u[1]})')):
+                unit = u[1]
             if '정보제공' in flat:
                 on = False
             elif flat.startswith('구분'):
                 on, group = on or '당기실적' in whole, ''
+                sofar = '당기누' in whole and '당기실적' not in whole      # 한 달 판매 다음에 '당기누적(1~6월)' 표를 따로 둔 공시(현대자동차 · 기아)
             elif on and names and values:
-                if all(is_blank(v) for v in values):
-                    group = names[0] if len(names) == 1 else group
+                if all(is_blank(v) for v in values):      # 값이 없는 줄은 아래 줄들의 묶음 이름 — '기 타 - - -'는 그냥 빈 줄이다
+                    group = '' if re.match(r'^(?:기타|합계|총계|소계|계)', flat) else names[0] if len(names) == 1 else group
                     continue
                 own = len(names) == 1
                 parent = names[0] if own and _own_unit(names[0]) else parent if own else ''
-                blocks.append(('누계' if '누계실적' in flat else '', group if own else '', names[0], values, parent if own and parent != names[0] else ''))
-    return spans, blocks, k
+                blocks.append(('누계' if sofar or '누계실적' in flat else '', group if own else '', names[0], values, parent if own and parent != names[0] else '', k, unit))
+    return spans, blocks
 
 
 def announced(html: str) -> dict:
     """잠정실적 공시의 이번 기간 {'revenue', 'operating_profit', 'net_income'}(원) — 있는 것만. 표의 행 그대로 읽는다:
     옛 추출(extract_preliminary_current)은 값을 이름표로 쓰는 사전이라 세전이익과 순이익이 같은 숫자면 하나를 잃는다(라온피플 20261021900206)."""
     keys, out = {'매출액': 'revenue', '영업이익': 'operating_profit', '당기순이익': 'net_income'}, {}
-    _, blocks, k = _result_rows(read_form(html).tables)
-    for total, group, name, vs, _ in blocks:
+    for total, group, name, vs, _, k, unit in _result_rows(read_form(html).tables)[1]:
         key = keys.get(re.sub(r'\s+', '', name))
-        if key and not total and not group and vs and num(vs[0]) is not None:
+        if key and not total and not group and not unit and vs and num(vs[0]) is not None:
             out.setdefault(key, round(num(vs[0]) * k))
     return out
 
@@ -6461,7 +6537,7 @@ def announced(html: str) -> dict:
 def prelim(d: Doc, o: Out):
     """잠정실적 — 이번 실적과 누적, 앞 기간·지난해와 견준 값"""
     _subsidiary(d, o)
-    spans, blocks, k = _result_rows(d.tables)
+    spans, blocks = _result_rows(d.tables)
     if not blocks:
         return
     now = spans.get('당기실적')
@@ -6472,10 +6548,11 @@ def prelim(d: Doc, o: Out):
     o.kv('실적 기간', period(*now) if now else '')
     o.kv('기준', f'{scope} 재무제표, 확정 전 잠정치')
 
-    def line(name, vs, total, parent=''):
+    def line(block, total=False):
+        _, _, name, vs, parent, k, unit = block
         vs = list(vs) + [''] * 7
         a, p, y = num(vs[0]), num(vs[1]), num(vs[4])
-        own = _own_unit(name) or _own_unit(parent)
+        own = _own_unit(name) or _own_unit(parent) or unit
         show = (lambda v: _plain(v) + own) if own else lambda v: won(v * k)
         if own in ('백만불', '백만달러'):
             show = lambda v: f'{v / 100:,.2f}'.rstrip('0').rstrip('.') + '억 달러'
@@ -6499,23 +6576,23 @@ def prelim(d: Doc, o: Out):
     total = [b for b in blocks if b[0] == '누계']
     if main:
         o.head(_term(now) + ' 실적')
-        for _, _, name, vs, up in main:
-            o.bullet(line(name, vs, False, up), int(bool(up)))
+        for b in main:
+            o.bullet(line(b), int(bool(b[4])))
         o.gap()
     same = {b[2]: b[3][0] for b in main}
     if total and any(same.get(b[2]) != b[3][0] for b in total):
         span = spans.get('당기누계실적')
         o.head(f"{span[0][:4]}년 누적 실적 ({int(span[0][5:7])}~{int(span[1][5:7])}월)" if span and re.match(r'(\d{4})-\d\d-\d\d$', span[0]) and span[0][:4] == span[1][:4] else '누적 실적')
-        for _, _, name, vs, _ in total:
-            o.bullet(line(name, vs, True))
+        for b in total:
+            o.bullet(line(b, True))
         o.gap()
     shown = None
-    for _, g, name, vs, up in blocks:
-        if g:
-            if g != shown:
-                o.head(g)
-                shown = g
-            o.bullet(line(name, vs, False, up), int(bool(up)))
+    for b in blocks:
+        if b[1]:
+            if b[1] != shown:
+                o.head(b[1])
+                shown = b[1]
+            o.bullet(line(b), int(bool(b[4])))
     o.gap()
     for n in d.nodes:                            # 위에서 행 그대로 읽은 표
         if n.used:
@@ -6527,7 +6604,7 @@ def prelim(d: Doc, o: Out):
             n.used = True
         elif isinstance(n, Item) and any(re.sub(r'\s+', '', n.path[-1]) == re.sub(r'\s+', '', b[2]) for b in blocks if n.path):
             n.used = True
-        elif isinstance(n, Text) and re.match('|'.join(['구분[(]'] + [re.escape(re.sub(r'\s+', '', x)) + r'[-\d]' for b in blocks for x in b[1:3] if x]), re.sub(r'\s+', '', n.text)):
+        elif isinstance(n, Text) and re.match('|'.join(['구분[:：(]', '기타[-–]'] + [re.escape(re.sub(r'\s+', '', x)) + r'[-\d]' for b in blocks for x in b[1:3] if x]), re.sub(r'\s+', '', n.text)):
             n.used = True
     _told(d)
 

@@ -14,8 +14,10 @@ test_dart_rules.py 로 회귀 테스트 가능.
   MAJOR   → 산업 + 기업 (+ 공급계약·수주/시장속보/대형주 구조 이벤트는 메인)
   NORMAL  → 산업 + 기업
   SKIP    → 기업만
+  모니터링 밖 회사(산업·기업방 없음)는 outside_floor가 정한 시총 이상이면 메인만 (잔 일은 is_minor가 뺀다)
 """
 import logging
+import re
 
 # ══════════════════════════════════════════════
 #  키워드 기본값 (app_config에서 덮어씀)
@@ -129,6 +131,36 @@ def is_urgent_followup(report_nm: str) -> bool:
     return any(k in report_nm for k in URGENT_FOLLOWUP_KEYWORDS)
 
 
+_LETTER = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ', '에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트'.split()))
+
+
+def _sound(name: str) -> str:
+    """'CJ CGV' → '씨제이씨지브이' — 공시마다 로마자와 한글로 달리 적는 회사 이름을 맞춘다"""
+    return re.sub('[A-Z]', lambda m: _LETTER[m[0]], re.sub('[^0-9A-Z가-힣&]', '', name.upper())).replace('&', '앤')
+
+
+def twin_of(report_nm: str, corp: str, head: str) -> tuple:
+    """지주사가 '(자회사의 주요경영사항)'으로 또 낸 같은 사건을 결론 줄로 알아보는 재료 → (열쇠들, (회사, 자회사 공시인가, 일의 주인)).
+    '자회사 미원스페셜티케미칼, 자사주 50,000주 소각, 69.8억원 (…)' = '자사주 50,000주 소각, 69.8억원 (…)'.
+    괄호 속 비교는 뺀다(모회사와 자회사의 시총이 다르다). '회사합병 결정 철회'·'배당 기준일 2026-12-31'처럼
+    남의 것과 겹칠 수 있는 결론은 열쇠로 쓰지 않는다."""
+    m = re.match(r'^(정정: )?(자회사 (?:공시: )?)?(.*)$', re.sub(r'\([^()]*(?:\([^()]*\)[^()]*)*\)', '', head))
+    child, keys = bool(re.search('(?:자회사|종속회사)의', report_nm)), []
+    for s in [m[3], m[3].partition(', ')[2]] if m[2] else [m[3]]:
+        days, rest = len(re.findall(r'\d{4}-\d\d-\d\d', s)), re.sub(r'\d{4}-\d\d-\d\d', '', s)
+        key = (m[1] or '') + re.sub(r'\W', '', s)
+        if len(key) >= (10 if re.search(r'\d', rest) or days > 1 else 16) and (rest.strip() != s.strip() or days == 0 or days > 1):
+            keys.append(key)
+    actor = (re.match(r'^(.{1,40}?)(?:, |[이가은는] |$)', m[3]) or ['', ''])[1] if child and m[2] else '' if child else corp
+    return keys, (corp, child, _sound(actor))
+
+
+def is_twin(a: tuple, b: tuple) -> bool:
+    """결론이 같은 두 공시가 같은 회사의 같은 일인가. 한화솔루션과 DL케미칼이 여천NCC에 같은 금액을 넣은 것은 다른 일이다(2026-12-10)."""
+    (x, y) = a[2], b[2]
+    return a != b and (a[1] or b[1]) and bool(x and y) and (x[:2] == y[:2] or x[-3:] == y[-3:])
+
+
 def is_secondary_earnings(report_nm: str, has_consolidated: bool) -> bool:
     """연결 실적을 따로 내는 회사의 별도(개별)·자회사 잠정실적 — 산업·메인 방송에서 뺀다(기업방만).
     2026-10-28 HD한국조선해양 별도·연결·자회사 잠정실적 3건 + HD현대중공업 2건이 조선방·메인에 5통씩 나갔다.
@@ -138,9 +170,8 @@ def is_secondary_earnings(report_nm: str, has_consolidated: bool) -> bool:
 
 def event_fingerprint(report_nm: str, detail: str):
     """다른 회사가 같은 사건을 또 공시한 것(지주사 '…(자회사의 주요경영사항)')을 알아보는 열쇠.
-    공급계약·수주 = 계약금액, 잠정실적 = 매출·영업이익(파싱된 본문 기준). 못 뽑으면 None.
+    공급계약·수주 = 계약금액, 잠정실적 = 매출·영업이익, 투자판단 = 제목(파싱된 본문 기준). 못 뽑으면 None.
     2026-10-26·28: 코오롱·코오롱글로벌, HL홀딩스·HL D&I 같은 계약이 메인방에 두 통씩."""
-    import re
     nm, d = report_nm or '', detail or ''
     if '공급계약' in nm or '수주' in nm:
         m = re.search(r'계약금액\s*:\s*([^\n(]+)', d)
@@ -152,6 +183,10 @@ def event_fingerprint(report_nm: str, detail: str):
         if rev:
             op = re.search(r'^\s*영업이익:\s*([^/\n]+)', d, re.M)
             return ('실적', rev.group(1).strip(), op.group(1).strip() if op else '')
+    if '투자판단' in nm:       # 지주사는 자회사의 공시를 제목까지 그대로 다시 낸다(2026-12-14 HDC · 18 DL)
+        m = re.search(r'^\s*📌\s*(.+)', d, re.M)
+        title = re.sub(r'\W', '', m.group(1)) if m else ''
+        return ('판단', '정정' in nm, title) if len(title) > 5 else None
     return None
 
 
@@ -212,6 +247,47 @@ def decide_targets(level: str, *, main_chat: str, ind_chat: str | None,
             targets.append(comp_chat)
     # 같은 방 중복 발송 방지 (산업방=기업방 동일 설정 등) — 순서 보존 dedup
     return list(dict.fromkeys(targets))
+
+
+# 모니터링 밖 회사는 산업방도 기업방도 없어, 메인 방에 보내지 않으면 어디에도 나가지 않는다.
+# 2026-12-10~24: 셀트리온 유럽 승인 권고, 카카오 자회사 분할, DB손해보험 자사주 8,149억원 소각 등이 그렇게 빠졌다.
+_AFTERMATH = re.compile(r'종료보고서|결과보고|증권신고서|(?:발행|청약)결과|만기전|매도결정|매수선택권|발행가액|권리락|미지정|특수관계인')      # 이미 알린 결정의 뒤처리, 계열사끼리의 신고
+_BIG_ONLY = re.compile(r'자기주식취득결정|자기주식취득신탁계약체결|신규시설투자|타법인주식및출자증권(?:취득|양수|처분|양도)결정|유형자산(?:취득|양수|처분|양도)결정|'
+                       r'풍문또는보도에대한해명|조회공시요구.*답변|실적등에대한전망|장래사업|생산중단|주식(?:분할|병합)결정')
+
+
+def outside_floor(report_nm: str) -> int:
+    """모니터링 밖 회사의 공시를 메인 방에 보낼 최소 시총 — 0이면 보내지 않는다.
+    메인 방 규칙(decide_targets)에 맞는 결정(증자·사채·합병·주식소각·투자판단 …)은 1,000억,
+    잠정실적·임상 결과와 그다음 무게의 공시(자사주 취득·시설투자·지분 취득·풍문 해명 …)는 1조.
+    정정·첨부추가('[…]')와 앞선 결정의 뒤처리는 새 소식이 아니라 뺀다."""
+    nm = re.sub(r'\s+', '', report_nm)
+    if nm.startswith('[') or _AFTERMATH.search(nm):
+        return 0
+    if '교환사채권발행결정' in nm:
+        return CAP_MAIN
+    if decide_targets(classify_disclosure(report_nm), main_chat='main', ind_chat=None, comp_chat=None,
+                      is_market_wide=False, report_nm=report_nm, cap_ok_main=True, cap_ok_large=True):
+        return CAP_LARGE if '잠정' in nm or '임상' in nm else CAP_MAIN
+    return CAP_LARGE if _BIG_ONLY.search(nm) else 0
+
+
+def is_minor(head: str, cap=None) -> bool:
+    """모니터링 밖 회사의 공시를 결론 줄까지 보고 — 메인 방에 보낼 것까지는 아닌 일인가.
+    ① 10억원도 발행주식의 0.1%도 안 되는 자사주 소각·취득 (2026-12-14 우리기술 1,588주 392만원).
+       장부가는 예전에 산 값이라, 그때는 시총에 비율을 곱한 지금 값으로 본다 (12-22 HJ중공업 장부가 14.2억원 → 1억원)
+    ② 자회사의 주주배정 증자 — 모회사가 제 자회사에 돈을 넣는 일이다. 큰돈이면 모회사의 출자 공시가 따로 나온다
+       (12-17 NC와 Veroplay: 같은 1,683억원이 세 통)"""
+    m = re.match(r'^(자회사 [^,]+, )?자사주 .*(?:소각|취득|처분), (장부가 )?(?:([\d,]+)조 ?)?(?:([\d,.]+)억)?', head)
+    if m:
+        share = re.search(r'\((?:발행주식|시총)의 ([\d.]+)%', head)
+        pct = float(share[1]) if share else 0
+        jo, eok = (float((x or '0').replace(',', '')) for x in (m[3], m[4]))
+        won = jo * 1e12 + eok * 1e8
+        if m[2] and pct and cap and not m[1]:      # 자회사 공시의 비율은 자회사 주식 기준이라 이 회사 시총과 곱할 수 없다
+            won = cap * pct / 100
+        return won < 1e9 and pct < 0.1
+    return bool(re.match(r'^자회사 .+주주배정 유상증자', head))
 
 
 # ══════════════════════════════════════════════

@@ -219,6 +219,48 @@ def changes(out):
     return out.split('<b>바뀐 내용</b>\n')[1].split('\n\n')[0].split('\n')
 
 
+@pytest.mark.parametrize('note, term, whose', [
+    ('- 계약기간은 실착공일로부터 51개월입니다.\n- 당사는 계약상대의 주요주주임', '<b>계약기간</b> 실착공일로부터 51개월', ' (당사가 주요주주)'),
+    ('- 공사기간은 공사착수일로부터 62개월임\n- 계약금액은 부가가치세를 뺀 금액임', '<b>공사기간</b> 공사착수일로부터 62개월', ''),
+    ('- 계약기간은 인허가에 따라 바뀔 수 있습니다.', None, ''),
+])
+def test_contract_term_written_only_in_the_notes(note, term, whose):
+    """HDC 20261224800949 — 기간 칸은 '-'로 비우고 참고사항에만 적으면 글에 계약기간이 없었다"""
+    rows = [r for r in CONTRACT if '계약기간' not in r[0]] + [('5. 계약기간', [('시작일', '-'), ('종료일', '-')]), (NOTE, note)]
+    out = show(krx(*rows), '단일판매ㆍ공급계약체결')
+    assert (term in out.split('\n')) if term else not re.search('^<b>계약기간', out, re.M)
+    assert f'<b>계약 상대</b> 가나다전자{whose}\n' in out + '\n'
+    if term:
+        assert out.count('개월') == 1 and ('부가가치세' in note) == ('부가가치세' in out)      # 위로 옮긴 문장은 되풀이하지 않는다
+
+
+def _with_note(note, kind='공사수주', won='12,000,000,000'):
+    rows = [('1. 판매ㆍ공급계약 구분', kind), ('- 체결계약명', '복합공간 조성사업'), ('2. 계약내역', [('계약금액(원)', won), ('최근매출액(원)', '100,000,000,000'), ('매출액대비(%)', '12.0')]),
+            ('3. 계약상대', '가나다전자'), (NOTE, note)]
+    return show(krx(*rows), '단일판매ㆍ공급계약체결')
+
+
+@pytest.mark.parametrize('note, want', [
+    ('- 계약금액은 총 도급금액 중 당사지분 28%에 해당하는 금액이며, 부가가치세 제외 금액임', '28% (계약금액은 이 지분만큼의 금액)'),      # HDC 20261224800949
+    ('- 상기 계약금액은 총계약금액 16,000,000,000원 중 당사지분 75%에 해당함', '75% (전체 계약금액 160억원)'),
+    ('- 상기 계약금액은 전체 계약금액 17,600백만원(VAT 포함) 중 당사분(75%)임', '75% (전체 계약금액 176억원, 부가세 포함)'),
+    ('- 전체 공사금액은 24,000,000,000원이며 당사 지분은 12,000,000,000원입니다.', '50% (전체 계약금액 240억원)'),
+    ('- 계약금액은 당사가 할당받은 약 80%의 지분율에 따른 금액임', '80% (계약금액은 이 지분만큼의 금액)'),
+])
+def test_our_share_of_a_joint_contract_is_told(note, want):
+    """여럿이 함께 맡은 공사의 계약금액은 우리 몫인데, 참고사항을 읽어야만 알 수 있었다"""
+    lines = _with_note(note).split('\n')
+    assert lines[lines.index(next(ln for ln in lines if ln.startswith('<b>계약금액</b>'))) + 1] == f'<b>공사 지분</b> {want}'
+
+
+@pytest.mark.parametrize('note', [
+    '- 계약상대는 당사가 지분 100%를 보유한 종속회사임', '- 계약상대는 당사의 지분율 35.5% 출자 회사임', '- 당사 지분 100%에 해당하는 금액임', '- 계약금의 30%는 착수 때 받음', '- 계약금액은 부가가치세를 뺀 금액임',
+])
+def test_other_percentages_in_the_notes_are_not_our_share(note):
+    assert '지분</b>' not in _with_note(note)
+    assert '<b>계약 지분</b> 60% (' in _with_note('- 계약금액은 당사 지분 60%에 해당하는 금액임', kind='상품공급')
+
+
 def test_changed_values_come_first_with_before_and_after():
     out = show(krx(*CONTRACT, fix=[('2. 계약내역 - 계약금액(원)', '10,000,000,000', '12,000,000,000'),
                                   ('5. 계약기간 - 종료일', '2027-06-30', '2027-12-31')]), '[기재정정]단일판매ㆍ공급계약체결')
@@ -295,7 +337,28 @@ def test_short_named_change_is_kept_when_the_same_name_repeats():
     assert '10억원 → 12억원' in text and '30억원 → 35억원' in text
 
 
+def test_name_added_to_a_list_is_told_as_an_addition():
+    """리가켐바이오 20261224900860 — '미국 식품의약국 (FDA) → 미국 식품의약국 (FDA), 캐나다 보건부'로는 무엇이 늘었는지 찾아 읽어야 했다"""
+    was, new = '미국 식품의약국 (FDA)', '미국 식품의약국 (FDA)\n캐나다 보건부 (Health Canada)'
+    got = changes(show(krx(('3. 임상시험승인기관', new), fix=[('3. 임상시험승인기관', was, new)]), '[기재정정]주요사항'))
+    assert got == ['• 임상시험승인기관에 추가: 캐나다 보건부 (Health Canada)']
+
+
 # ── 긴 글의 단계 ────────────────────────────────────────────────────────────
+
+def test_blank_line_in_the_filing_keeps_two_lines_apart():
+    """리가켐바이오 20261224900860 — 한 줄 띄고 쓴 소제목이 폭에 맞춰 끊긴 줄처럼 앞 문장 끝에 붙었다"""
+    first, title, last = '재발성 다발성골수종 환자에서 안전성과 내약성을 평가', '제 1b상 (용량 확장 단계)', '권장 용량에서 예비 효능을 평가'
+    out = show(krx((NOTE, f'제 1a상 (용량 증량 단계)\n{first}\n\n{title}\n{last}')), '투자판단 관련 주요경영사항')
+    lines = [ln.strip(' •-·') for ln in out.split('\n')]
+    assert first in lines and any(ln.startswith(title) for ln in lines)
+
+
+def test_before_and_after_labels_open_their_own_line():
+    """'… 매 결산기말 (변경 후)'처럼 앞줄에 붙으면 뜻이 뒤집힌다"""
+    out = show(krx((NOTE, '배당기준일 안내\n(변경 전)\n매 결산기말 주주에게 지급한다\n(변경 후)\n이사회가 정한 날의 주주에게 지급한다')), '기타 경영사항(자율공시)')
+    assert '결산기말 주주에게 지급한다 (변경' not in out and out.index('변경 전') < out.index('매 결산기말') < out.index('변경 후') < out.index('이사회가 정한')
+
 
 def test_leading_sentence_does_not_upset_the_outline():
     """맨 앞의 '- 본 공시는 …입니다.' 때문에 '1. → 가. → -'의 단계가 뒤집히지 않는다(와이지-원 20260210900969)"""
@@ -505,6 +568,36 @@ def test_unit_written_in_the_line_name_wins():
     assert dart_layout._own_unit('영업이익(연결)') == '' and dart_layout._own_unit('매출액') == ''
 
 
+RESULT = (('당기실적', '2026-07-01', '2026-09-30'), ('전기실적', '2026-04-01', '2026-06-30'), ('전년동기실적', '2025-07-01', '2025-09-30'))
+
+
+def _result(unit_row, *rows):
+    """잠정실적 표 — unit_row: 머리줄의 단위 자리에 적힌 글, rows: (이름, 이번, 전기, 증감, 전환, 전년, 증감, 전환)"""
+    cell = lambda t, v=True: f'<td><span class="xforms_input">{t}</span></td>' if v else f'<td><span>{t}</span></td>'
+    span = ''.join(f'<tr>{cell(n, False)}{cell(a)}{cell("~", False)}{cell(b)}</tr>' for n, a, b in RESULT)
+    head = f'<tr>{cell(unit_row, False)}' + ''.join(cell(t, False) for t in ('당기실적', '전기실적', '전기대비증감율(%)', '흑자적자전환여부', '전년동기실적', '전년동기대비증감율(%)', '흑자적자전환여부')) + '</tr>'
+    body = ''.join('<tr>' + cell(r[0], False) + ''.join(cell(x) for x in r[1:]) + '</tr>' for r in rows)
+    return f'<html><body><div class="xforms"><table><tbody>{span}</tbody></table><table><tbody>{head}{body}</tbody></table></div></body></html>'
+
+
+@pytest.mark.parametrize('unit_row, value, want', [
+    ('구분(단위 : 조원, %)', '195.00', '195조원'),              # 삼성전자 20261008800004 — '195원'으로 읽었다
+    ('구분(단위 : 억원, %)', '1,234', '1,234억원'), ('구분(단위 : 백만원, %)', '3,748', '37.5억원'),
+    ('구분 : 단위(천톤)', '1,853', '1,853천톤'),                # 한국가스공사 20261210800127 — '18.5억원'으로 읽었다
+    ('구분(단위:대,%)', '58,232', '58,232대'), ('구분(대,%)', '58,232', '58,232대'),
+])
+def test_unit_of_the_table_is_read_from_its_head(unit_row, value, want):
+    out = show(_result(unit_row, ('매출액', value, '1', '3.2', '-', '1', '5.0', '-')), '영업(잠정)실적(공정공시)')
+    assert f'\n• 매출액 {want} (전분기 대비 🔴 +3.2%, 전년 대비 🔴 +5.0%)' in out
+
+
+def test_sums_in_another_unit_are_not_money():
+    """판매 대수를 매출액으로 넘기면 지난 분기·증권사 예상과 견주게 된다"""
+    assert dart_layout.announced(_result('구분(단위 : 조원, %)', ('매출액', '195.00', '1', '3.2', '-', '1', '5.0', '-'), ('영업이익', '107.40', '1', '3.2', '-', '1', '5.0', '-'))) \
+        == {'revenue': 195 * 10 ** 12, 'operating_profit': 1074 * 10 ** 11}
+    assert dart_layout.announced(_result('구분(단위:대,%)', ('매출액', '58,232', '1', '3.2', '-', '1', '5.0', '-'))) == {}
+
+
 def test_impossible_unit_is_read_as_won():
     """CG인바이츠 20261223900435 — 원 단위 숫자에 '백만원'이라고 적어 자산이 6경원이 됐다"""
     assert dart_layout._true_unit(['60,039,956,600', '30,670,739,700'], '백만원') == '원'
@@ -594,6 +687,13 @@ def test_list_of_past_corrections_becomes_a_count():
                '[기재정정]주요사항보고서(유상증자결정)')
     assert out.split('\n')[0] == '<b>정정 사유</b> 납입일을 다시 변경 (2026-05-28 공시를 정정, 앞서 2번 정정함)'
     assert '2026.07.16' not in out and '일정대로 납입되도록' in out
+
+
+def test_total_row_of_a_price_table_is_not_a_note():
+    """이엠앤아이 20261223000794 — 산정표의 '합 계 171,863 155,975,437' 한 줄이 참고사항으로 나갔다"""
+    out = show(fss(pairs(('5. 납입일', '2026년 12월 31일'), ('합 계', '171,863 155,975,437'), ('합 계', '3명')) + title('【기타 투자판단에 참고할 사항】') + '<P>- 신주는 보호예수되지 않습니다.</P>'),
+               '주요사항보고서(유상증자결정)')
+    assert '171,863' not in out and '3명' in out and '보호예수되지 않습니다' in out
 
 
 @pytest.mark.parametrize('name, title, text, want', [

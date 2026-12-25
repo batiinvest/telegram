@@ -6,6 +6,9 @@ dart_parsers는 최대 파일(2,767줄)이자 분할 예정(고위험 보류) �
 분할 리팩토링 시 출력 텍스트가 바뀌면(=사용자에게 가는 메시지 변화) 즉시 포착한다.
 기대값은 2026-07-25 실제 실행 출력에서 캡처.
 """
+import re
+from pathlib import Path
+
 from dart_parsers import (
     parse_dividend, parse_treasury_acquisition, parse_share_cancellation,
     parse_record_date, parse_lawsuit, parse_embezzlement, parse_bonus_issue,
@@ -15,6 +18,7 @@ from dart_parsers import (
 from dart_doc import _sub_parts, _build_kv, parse_all_fields
 from dart_parse_helpers import _issue_price_line
 from dart_parsers import parse_combined_ci
+from dart_parsers_business import extract_preliminary_current
 
 
 def test_parse_dividend_full():
@@ -280,6 +284,17 @@ def test_parse_preliminary_earnings_monthly_extra_rows():
         "  수주(백만불, 누계기준): 18,485 / 전기 17,478 / 전년동기 9,320 (YoY +98.34%)",
         "  조선: 14,184 / 전기 13,515 / 전년동기 6,224 (YoY +127.89%)",
     ]
+
+
+def test_parse_preliminary_earnings_in_trillions():
+    """조원 단위 — 삼성전자 잠정실적(20261008800004)이 단위 없이 '매출: 195.00'으로 나갔다. 저녁 다이제스트가 이 줄을 읽는다."""
+    doc = Path(__file__).parent / 'dart_docs' / '20261008800004.html'
+    kv = _build_kv(doc.read_text(encoding='utf-8'))
+    kv['_report_nm'] = '연결재무제표기준영업(잠정)실적(공정공시)'
+    out = parse_preliminary_earnings(kv)
+    assert any(re.match(r'^\s*매출: 195조', ln) for ln in out) and any(re.match(r'^\s*영업이익: 107조 4,000억', ln) for ln in out), out
+    cur = extract_preliminary_current(kv)
+    assert (cur['revenue'], cur['operating_profit'], cur['label']) == (195 * 10 ** 12, 1074 * 10 ** 11, '26.3Q')
 
 
 def test_parse_all_fields_korean_label_and_unit():
