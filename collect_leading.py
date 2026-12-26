@@ -557,6 +557,14 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     if idx_last != target:
         log.warning(f'[주도업종] WICS 지수 최신일 {idx_last} ≠ 판정일 {target} — 지수 기준일로 계산')
 
+    # 등록이 상장보다 늦은 종목의 첫 며칠을 채운다 — 비어 있으면 업종 거래대금 5일 · 20일 평균이 작아진다
+    if not dry:
+        try:
+            import fill_new_listings
+            fill_new_listings.run()
+        except Exception as e:
+            log.warning(f'[주도업종] 새 종목 채우기 실패 — 있는 자료로 계산합니다: {e}')
+
     # ② 업종 수급 꾸준함 + 신고가 군집
     since = (date.fromisoformat(target) - timedelta(days=45)).isoformat()
     rows = _load_window(companies, since)
@@ -599,6 +607,9 @@ def run(dry: bool = False, rs: bool = True) -> dict:
              if r['stock_code'] in tv_top and (r.get('price_change_rate') or 0) > 0}
     clusters = nh_clusters(rows, ind_of, target)
     cons = cons_up_codes(sb)
+    # 원본 1400종목 파일이 보는 범위 — 화면 config.js taerinEval이 이 밖의 종목을 후보에서 뺀다
+    from cap_universe import cap_universe
+    uni = cap_universe({r['stock_code']: r.get('market_cap') for r in today})
     price_now = {r['stock_code']: r['price'] for r in today if r['price']}
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
     rs_map, sv_map = {}, {}
@@ -615,7 +626,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
                        'rs': rs_map.get(code, (None, None))[0], 'rsm': rs_map.get(code, (None, None))[1],
                        'tv': code in tv_top, 'nb': code in nb_top, 'tvu': code in tv_up,
                        'cl': ind_of.get(code) in clusters,
-                       'cons': code in cons, 'nh': code in nh_today}
+                       'cons': code in cons, 'nh': code in nh_today, 'u14': code in uni}
         if code in sv_map:
             flags[code]['sv'] = sv_map[code]   # 매도 규칙 옆 사실(sell_facts) — 내 종목 현황 '매매 규칙'
     info = {'target': target, 'leads': [board[c]['name'] for c in leads], 'flags': len(flags),

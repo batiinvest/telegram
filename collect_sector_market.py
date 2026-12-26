@@ -5,7 +5,7 @@
     롱숏   = [등락률 순위 1~5위 업종 수익률 합 − 나머지 합] ÷ 업종 수   (최종!E = AVERAGE(상위칸) − AVERAGE(하위칸),
              각 칸 범위가 업종 수만큼이고 빠진 칸은 0 — 합을 업종 수로 나눈 것과 같다. 순위 기준 BH11=6 → RANK<6)
     지수화 = 전일 + (1 + 롱숏), 1000에서 시작
-    업종쏠림지수 = 지수화의 MACD(EMA12 − EMA26) − 시그널(MACD 9일 단순평균)   ← 원본 차트의 선
+    업종쏠림지수 = 지수화의 MACD(EMA12 − EMA26) − 시그널(첫 값만 MACD 9칸 평균, 다음 날부터 지수평균 9일)   ← 원본 차트의 선
     상관관계 = 업종별 일간 수익률과 코스피200 동일가중지수 수익률의 30일 상관계수 평균
              ⚠ 원본 시트(코스피30일!AJ=CORREL($F,G))는 기준열이 한 칸 밀려 동일가중지수(E) 대신 첫 업종
              '에너지'(F)와의 상관을 평균한다(재현 시 원본과 ±0.03). 여기서는 의도대로 동일가중지수를 쓴다.
@@ -99,7 +99,7 @@ def compute(closes: dict, bench: dict) -> list:
     n = len(secs)
     dates = sorted(set.intersection(*(set(closes[s]) for s in secs)))
     out, idx = [], 1000.0
-    ema12 = ema26 = None
+    ema12 = ema26 = sig_ema = None
     macds, hist = [], []
     rets_hist = {s: [] for s in secs}
     bench_hist = []
@@ -124,9 +124,14 @@ def compute(closes: dict, bench: dict) -> list:
         if ema26 is not None:
             macd = ema12 - ema26
             macds.append(macd)
-            if len(macds) >= 9:
-                sig = sum(macds[-9:]) / 9          # 원본 J = AVERAGE(I 9칸) — 단순평균
-                osc = macd - sig
+            # 시그널 — 원본 최종!J48 = AVERAGE(I40:I48), J49부터 = I*(2/(9+1)) + 앞날*(1 − 2/(9+1)).
+            # 12-26까지는 매일 9칸 단순평균으로 계산해 원본과 달랐다(닷새 방향이 바뀌는 날 2026년 241일 중 14일)
+            if len(macds) == 9:
+                sig_ema = sum(macds) / 9
+            elif sig_ema is not None:
+                sig_ema = macd * 2 / 10 + sig_ema * (1 - 2 / 10)
+            if sig_ema is not None:
+                sig, osc = sig_ema, macd - sig_ema
         # 상관관계 — 업종 수익률 vs 코스피200 동일가중 수익률, 30일
         for s in secs:
             rets_hist[s].append(r[s])
