@@ -437,12 +437,13 @@ def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None 
     return rs, sell
 
 
-def cons_up_codes(sb) -> set:
-    """최근 CONS_DAYS일 안에 영업이익(없으면 매출) 추정치가 상향된 종목."""
-    since = (date.today() - timedelta(days=CONS_DAYS)).isoformat()
+def cons_up_codes(sb, target: str) -> set:
+    """판정일까지 CONS_DAYS일 안에 영업이익(없으면 매출) 추정치가 상향된 종목.
+    오늘이 아니라 판정일부터 센다 — 주말에 다시 계산하면 창이 밀려 상향 종목이 빠졌다(12-26, 12-24 판정 16 → 9종목)."""
+    since = (date.fromisoformat(target) - timedelta(days=CONS_DAYS)).isoformat()
     rows = fetch_all_pages(sb.table('estimate_revisions')
                            .select('stock_code,new_est_date,op_profit_change_pct,revenue_change_pct')
-                           .gte('new_est_date', since).order('new_est_date').order('stock_code'))
+                           .gte('new_est_date', since).lte('new_est_date', target).order('new_est_date').order('stock_code'))
     up = set()
     for r in rows:
         chg = r['op_profit_change_pct'] if r['op_profit_change_pct'] is not None else r['revenue_change_pct']
@@ -606,7 +607,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     tv_up = {r['stock_code'] for r in today
              if r['stock_code'] in tv_top and (r.get('price_change_rate') or 0) > 0}
     clusters = nh_clusters(rows, ind_of, target)
-    cons = cons_up_codes(sb)
+    cons = cons_up_codes(sb, target)
     # 원본 1400종목 파일이 보는 범위 — 화면 config.js taerinEval이 이 밖의 종목을 후보에서 뺀다
     from cap_universe import cap_universe
     uni = cap_universe({r['stock_code']: r.get('market_cap') for r in today})

@@ -155,3 +155,20 @@ def test_universe_falls_back_to_our_stocks(monkeypatch):
     def boom(): raise RuntimeError('마스터 없음')
     monkeypatch.setattr(cu, 'master_caps', boom)
     assert cu.cap_universe({'A': 3, 'B': 1, 'C': None}) == {'A', 'B'}
+
+
+# ── 실적 전망 상향 — 판정일 기준 ──────────────────────────────────────────────
+def test_consensus_window_follows_judgement_day(monkeypatch):
+    import collect_leading as cl
+    seen = {}
+
+    class E(Q):
+        def gte(self, k, v): seen['from'] = v; return self
+        def lte(self, k, v): seen['to'] = v; return self
+    rows = [{'stock_code': 'A', 'op_profit_change_pct': 3, 'revenue_change_pct': None},
+            {'stock_code': 'B', 'op_profit_change_pct': -1, 'revenue_change_pct': 9},
+            {'stock_code': 'C', 'op_profit_change_pct': None, 'revenue_change_pct': 1}]
+    monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: list(q.rows))
+    got = cl.cons_up_codes(type('SB', (), {'table': lambda s, t: E(rows)})(), '2026-12-24')
+    assert got == {'A', 'C'} and seen['to'] == '2026-12-24'
+    assert seen['from'] == (dt.date(2026, 12, 24) - dt.timedelta(days=cl.CONS_DAYS)).isoformat()
