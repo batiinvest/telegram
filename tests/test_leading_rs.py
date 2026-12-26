@@ -85,3 +85,45 @@ def test_kospi_falls_back_to_saved_table(monkeypatch):
     assert cl.kospi_closes(Q(), '20260901', T) == {'20261222': 5173.41, '20261223': 5223.44}
     monkeypatch.setattr(fg, '_fetch_index', lambda *a: {T: 1.0})
     assert cl.kospi_closes(Q(), '20260901', T) == {'20261223': 1.0}
+
+
+# ── 업종 상대강도 (12-26) — 같은 식, 평균만 126거래일 ─────────────────────────
+def iso(d):
+    return f'{d[:4]}-{d[4:6]}-{d[6:]}'
+
+
+class NoDb:
+    def __getattr__(self, _):
+        return lambda *a, **k: self
+
+
+def test_sector_rs_same_as_original_formula():
+    pd = pytest.importorskip('pandas')
+    px, ks = wave(140, 30000, .2, 9), wave(140, 5200, .05, 14)
+    kospi = dict(zip(dates(140), ks))
+    rel = pd.Series(px[::-1]) / pd.Series(ks[::-1])
+    raw = float((((rel / rel.rolling(window=126).mean()) - 1) * 100).iloc[-1])
+    assert cl.sector_rs({iso(d): v for d, v in zip(dates(140), px)}, kospi) == round(100 / (1 + math.exp(-raw / 12)), 2)
+
+
+def test_sector_rs_fills_short_six_months_from_saved_index(monkeypatch, caplog):
+    """6개월 지수가 118일뿐인 때에도 쌓아 둔 표로 126일을 채운다. 겹치는 날은 방금 받은 값."""
+    ds = [iso(d) for d in dates(130)]
+    kospi = dict(zip(dates(130), [5000.0] * 130))
+    series = {'G1': ('가', [(d, 100.0) for d in reversed(ds[:118])])}
+    monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: [
+        {'mid_code': 'G1', 'base_date': d, 'close_idx': '100' if i >= 118 else '1'} for i, d in enumerate(ds)])
+    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': 50.0}
+    monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: [])
+    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': None} and '가' in caplog.text
+
+    def boom(q):
+        raise RuntimeError('끊김')
+    monkeypatch.setattr(cl, 'fetch_all_pages', boom)                      # 표를 못 읽어도 잡은 멈추지 않는다
+    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': None}
+
+
+def test_leading_needs_all_three():
+    assert cl.is_leading(10, 10, 70.0) and not cl.is_leading(10, 10, 69.99)
+    assert not cl.is_leading(11, 1, 99) and not cl.is_leading(1, 11, 99) and not cl.is_leading(None, 1, 99)
+    assert cl.is_leading(3, 3, None)                                      # 못 쟀으면 앞의 두 조건만

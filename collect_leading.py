@@ -3,6 +3,7 @@
 원본: 2026-09-19 영상 「1년간 미장에서 52주 신고가 전략, 다음을 위해 전략 업그레이드」 1:30~7:00
   ① 주도 업종 = [6개월 수익률 ÷ 하방 표준편차 순위] ∩ [장 마감 후 기관·외국인 수급을 쪼개 보아 꾸준히 매수가
      들어오는 섹터] — '매수'는 2024-10 영상 방식("이때 매수만 본다": 사모·투신·연금·외국인 매수 순위)
+     ∩ [코스피와 견준 상대강도 70 이상] — 원본 '일관성' 시트의 "rs 상위" (12-26 추가, 아래 구현 참고)
      (11일선·20일선·10주선 위 여부도 같이 본다)
   ② 그 안에서 수급 오실레이터 빈집
   ③ 확률 높이기 — 거래대금 상위 · 컨센 상향 · 250일 신고가 중 하나
@@ -21,6 +22,11 @@
     평균 − 1, 0~100 눈금 = 100 ÷ (1 + e^(−x ÷ 12)), 70 이상이 강한 종목(= 평균보다 약 10.2% 위). 코스닥 종목도
     코스피와 견준다. 시세는 매도 규칙 사실용으로 이미 받는 KIS 일봉(수정주가)이라 더 받지 않는다.
     12-23까지의 판정일 행은 IBD 방식(3·6·9·12개월 수익률의 전 종목 순위 1~99) — rsm이 없으면 옛 식이다.
+  - 업종 상대강도(12-26, 사용자 결정 "70 그대로") = 종목 RS와 같은 식에 평균만 126거래일: 맨스필드 =
+    (업종 지수 ÷ 코스피) ÷ 그 126거래일 평균 − 1. 126·70은 원저자의 국내 ETF·미국 업종 ETF 코드 값이고,
+    국내 '업종'에 70을 쓴 원본은 없다(규칙 시트는 "rs 상위"뿐) — 빌려 온 숫자다.
+    지수 6개월 점(term=3)은 때에 따라 118~126개라 모자란다 → 쌓아 둔 wics_index_daily에 이어 붙인다.
+    잴 수 없으면(지수·코스피 조회 실패) 그 업종은 앞의 두 조건만으로 정하고 경고를 남긴다.
   ⚠ 주도 업종 기준(모멘텀·매수 각 상위 10)은 원본에 수치가 없어 정한 값이다.
 
 출력
@@ -62,6 +68,9 @@ CONS_DAYS = 30       # 컨센 상향으로 보는 최근 기간(달력일)
 RS_WORKERS = 8
 RS_DAYS = 52         # 상대강도 평균 기간(거래일) · RS_SCALE = 0~100 눈금의 기울기 — 둘 다 원저자 코드 값
 RS_SCALE = 12
+SEC_RS_DAYS = 126    # 업종 상대강도 평균 기간(거래일) — 원저자 업종 ETF 코드 값
+SEC_RS_MIN = 70      # 주도 업종이 되는 업종 상대강도 — 화면 sector-lead.js _SL_RS·financials.js _FIN_LEAD_RS와 같게
+KOSPI_BACK = 230     # 코스피를 거슬러 받는 달력일 — 126거래일(긴 연휴 포함)보다 넉넉하게
 
 
 def _thread_client():
@@ -135,6 +144,48 @@ def sector_momentum(series: dict) -> dict:
         out[c].setdefault('mom_rank', None)
         out[c]['n_sectors'] = len(ranked)
     return out
+
+
+def _mansfield(rel: list, days: int) -> tuple:
+    """코스피로 나눈 값(최근 → 과거)의 맨스필드 상대강도 → (0~100 눈금, 눈금 전 %)"""
+    win = rel[:days]
+    raw = (win[0] / (sum(win) / days) - 1) * 100
+    return round(100 / (1 + math.exp(-raw / RS_SCALE)), 2), round(raw, 2)
+
+
+def sector_rs(points: dict, kospi: dict) -> float | None:
+    """업종 상대강도 0~100. points = {iso: 지수}, kospi = {YYYYMMDD: 종가}. 함께 있는 날이 126일이 안 되면 None.
+
+    당일 지수는 저녁 늦게 올라와서 보통 판정일 바로 앞 거래일까지의 값이다(모멘텀 순위와 같은 날).
+    """
+    rel = [v / kospi[d.replace('-', '')] for d, v in sorted(points.items(), reverse=True)
+           if v and kospi.get(d.replace('-', ''))]
+    return _mansfield(rel, SEC_RS_DAYS)[0] if len(rel) >= SEC_RS_DAYS else None
+
+
+def sector_rs_all(sb, series: dict, kospi: dict, target: str) -> dict:
+    """{중분류: 상대강도} — 쌓아 둔 지수(wics_index_daily)에 방금 받은 6개월 지수를 덮어 이어 붙인다."""
+    past = defaultdict(dict)
+    try:
+        since = (date.fromisoformat(target) - timedelta(days=KOSPI_BACK)).isoformat()
+        for r in fetch_all_pages(sb.table('wics_index_daily').select('base_date,mid_code,close_idx')
+                                 .gte('base_date', since).lte('base_date', target)
+                                 .order('base_date').order('mid_code')):
+            past[r['mid_code']][r['base_date']] = float(r['close_idx'])
+    except Exception as e:
+        log.warning(f'[주도업종] 쌓아 둔 업종 지수 조회 실패 — 방금 받은 6개월만 씁니다: {e}')
+    out = {c: sector_rs({**past.get(c, {}), **{d: v for d, v in pts if d <= target}}, kospi)
+           for c, (_, pts) in series.items()}
+    miss = [series[c][0] for c, v in out.items() if v is None]
+    if miss:
+        log.warning(f"[주도업종] 상대강도를 못 잰 업종 {len(miss)}개 — 모멘텀·매수 조건만 봅니다: {' · '.join(miss)}")
+    return out
+
+
+def is_leading(mom_rank, buy_rank, rs) -> bool:
+    """주도 업종 = 모멘텀 상위 10 ∩ 매수 상위 10 ∩ 상대강도 70 이상(못 쟀으면 앞의 둘만)"""
+    return bool(mom_rank and mom_rank <= LEAD_MOM_TOP and buy_rank and buy_rank <= LEAD_BUY_TOP
+                and (rs is None or rs >= SEC_RS_MIN))
 
 
 def _load_window(companies: list, since: str) -> list:
@@ -348,9 +399,7 @@ def mansfield_rs(day: list, kospi: dict, target: str, price: float | None = None
             rel.append((b['d'], (price if price and b['d'] == t else b['c']) / kospi[b['d']]))
     if len(rel) < RS_DAYS or rel[0][0] != t:
         return None
-    win = [v for _, v in rel[:RS_DAYS]]
-    raw = (win[0] / (sum(win) / RS_DAYS) - 1) * 100
-    return round(100 / (1 + math.exp(-raw / RS_SCALE)), 2), round(raw, 2)
+    return _mansfield([v for _, v in rel], RS_DAYS)
 
 
 def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None = None,
@@ -410,6 +459,15 @@ def _has_board_ext(sb) -> bool:
     """sql/sector_board.sql 실행 여부 — 없으면 오늘 등락·관심도 컬럼만 빼고 기록한다."""
     try:
         sb.table('leading_sectors').select('tv_now').limit(1).execute()
+        return True
+    except Exception:
+        return False
+
+
+def _has_rs(sb) -> bool:
+    """sql/leading_sectors_rs.sql 실행 여부 — 없으면 상대강도 값만 빼고 기록한다(판정에는 이미 들어 있다)."""
+    try:
+        sb.table('leading_sectors').select('rs').limit(1).execute()
         return True
     except Exception:
         return False
@@ -505,18 +563,27 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     flows, flow_days = sector_flows(rows, mid_of, target)
     interest = sector_interest(rows, mid_of, target)
     buys = buy_ranks(sb, mid_of)
+    kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)
+    sec_rs = sector_rs_all(sb, series, kospi, target)
 
     board = {}
     for code, m in mom.items():
         f = flows.get(code, {})
         br, bs = buys.get(code, (None, None))
-        lead = bool(m['mom_rank'] and m['mom_rank'] <= LEAD_MOM_TOP and br and br <= LEAD_BUY_TOP)
-        board[code] = dict(m, **f, **interest.get(code, {}), buy_rank=br, buy_score=bs, leading=lead)
+        srs = sec_rs.get(code)
+        board[code] = dict(m, **f, **interest.get(code, {}), buy_rank=br, buy_score=bs, rs=srs,
+                           leading=is_leading(m['mom_rank'], br, srs))
     leads = [c for c in board if board[c]['leading']]
+    weak = [c for c in board if not board[c]['leading']
+            and is_leading(board[c]['mom_rank'], board[c]['buy_rank'], None)]
+    if weak:
+        log.info(f"[주도업종] 모멘텀·매수 상위지만 상대강도 {SEC_RS_MIN} 미만이라 빠진 업종: "
+                 + ' · '.join(f"{board[c]['name']}({board[c]['rs']:.0f})" for c in weak))
     _count_stages(sb, board, mid_of, target)
     log.info(f"[주도업종] 매수·순매수 {flow_days[0] if flow_days else '-'}~{flow_days[-1] if flow_days else '-'}"
              f"({len(flow_days)}일) · 주도 업종 {len(leads)}/{len(board)}: "
-             + ' · '.join(f"{board[c]['name']}(모멘텀 {board[c]['mom_rank']}위·매수 {board[c]['buy_rank']}위)"
+             + ' · '.join(f"{board[c]['name']}(모멘텀 {board[c]['mom_rank']}위·매수 {board[c]['buy_rank']}위"
+                          + (f"·상대강도 {board[c]['rs']:.0f})" if board[c]['rs'] is not None else ')')
                           for c in sorted(leads, key=lambda c: board[c]['mom_rank'])))
 
     # ③ 종목 조건 — 판정일 행 기준
@@ -536,7 +603,6 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
     rs_map, sv_map = {}, {}
     if rs:
-        kospi = kospi_closes(sb, (date.today() - timedelta(days=160)).strftime('%Y%m%d'), target)
         rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi)
 
     flags = {}
@@ -568,7 +634,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     from collect_flow_empty import _patch_rows
     written = _patch_rows(sb, [{'stock_code': c, 'base_date': target, 'lead_flags': f} for c, f in flags.items()],
                           '주도업종')
-    ext = _has_board_ext(sb)
+    ext, has_rs = _has_board_ext(sb), _has_rs(sb)
     iv = lambda v: None if v is None else int(round(v))
     sb.table('leading_sectors').delete().eq('base_date', target).execute()
     sb.table('leading_sectors').insert([{
@@ -587,6 +653,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
             'tv_now': iv(b.get('tv_now')), 'tv_avg5': iv(b.get('tv_avg5')), 'tv_avg20': iv(b.get('tv_avg20')),
             'buy3_now': iv(b.get('buy3_now')), 'buy3_avg5': iv(b.get('buy3_avg5')),
             'buy_date': b.get('buy_date')} if ext else {}),
+        **({'rs': b.get('rs')} if has_rs else {}),
     } for c, b in board.items()]).execute()
     log.info(f'[주도업종] {target} 종목 {written}행 · 보드 {len(board)}업종 기록')
     return {'info': info}
