@@ -211,6 +211,8 @@ def compute(sb, days: int = SYNC_DAYS) -> dict:
                 stocks[k].append((c, names.get(c, c), caps[c]))
     p = build(merged, stocks)
     p['comp_day'] = (basis.list_of(last) or {}).get('from')
+    for t in p['themes']:                         # 앱에 종목 화면이 없는 스팩 · 리츠는 끝에 1 — 화면이 누르는 단추로 그리지 않는다
+        t['stocks'] = [x + [1] if x[0] in basis.names else x for x in t['stocks']]
     return p
 
 
