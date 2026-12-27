@@ -274,7 +274,7 @@ def run_scheduler():
     _after_close("16:02", _threaded(job_sio))  # SIO 과매도·과매수(코스피200·코스닥150·코스피대형주) — 15:45 전 종목 마감 수집(~15:55) 뒤
     schedule.every().day.at("18:46").do(_threaded(job_sio))  # 한 번 더 — 수집값이 고쳐졌으면 반영(upsert)
     for _at in ("19:55", "21:30"):
-        schedule.every().day.at(_at).do(_threaded(job_sector_market))  # 업종 쏠림지수·국면(업종지수 26개) + WICS 지수 — 당일 지수가 19:30 무렵 올라온 뒤, 약 1분. 받은 날은 건너뜀
+        schedule.every().day.at(_at).do(_threaded(job_sector_market))  # 업종 쏠림지수(업종지수 26개) + WICS 지수 — 당일 지수가 19:30 무렵 올라온 뒤, 약 1분. 받은 날은 건너뜀
     schedule.every().day.at("06:05").do(_threaded(job_finish_day))  # 마지막 거래일의 투자자별 매수대금 → 공급 컨셉·주도 업종·매수 목록 다시(약 10분) — 다음 날부터 받을 수 있다
     schedule.every().day.at("08:02").do(_threaded(job_finish_day))  # 한 번 더 — 06:05에 못 끝낸 날만(끝난 날은 바로 건너뜀)
     schedule.every().day.at("06:50").do(_threaded(job_us_index))  # 미국 지수·ETF 종가 → 미국 위험신호·피어앤그리드 원재료 (06:35 US ETF 수집 뒤, 약 5초)

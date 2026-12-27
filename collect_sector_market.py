@@ -1,4 +1,4 @@
-"""업종 쏠림지수 · 업종 상관관계 · 업종 브레드스 국면 — FnGuide 업종지수 26개 (시장 전체 지표, 날짜당 1행)
+"""업종 쏠림지수 · 업종 상관관계 — FnGuide 업종지수 26개 (시장 전체 지표, 날짜당 1행)
 
 원본 (태린이아빠, 20260918.zip) — 묶음 · 식 · 재료를 그대로 옮겼다. 바꾸면 정답지 시험(tests/test_original_answers.py)을 돌릴 것.
   「특정업종 쏠림지수 국내(매일).xlsx」
@@ -10,18 +10,19 @@
              26개의 짝은 325개인데 원본 시트는 마지막 두 짝이 빠진 323개다 → 원본 숫자와 맞추려 그대로 뺀다(SKIP_PAIRS)
     원저자 설명: 쏠림지수가 오르면 특정 업종으로 자금이 쏠림 / 내리면 여러 업종이 순환하며 오르는 장.
     시장이 빠지는데 일부 업종만 버텨도 오른다 — 주도 업종 위주 상승인지, 하락 위험인지를 같이 본다.
-  「업종지수 활용한 추세 및 비추세 전략 v2.1」 — 120일선 위 업종 비율(Breadth)로 국면
-    추세 ≥ 60% · 비추세 40~60% · 회복 30~40% · 역추세 < 30%
+
+업종 국면(120일선 위 업종 비율)은 여기서 재지 않는다 — 원본은 월간 전략에서 매달 마지막 거래일에 한 번 정하고, 지금 판은 업종 ETF 26개다
+(collect_kr_monthly.py). 날마다 매기던 것은 원본에 없어 12-27에 뺐다. 표의 breadth · n_above · n_sectors · regime 칸은 그날까지의 값만 남아 있다.
 
 12-27까지는 WICS 중분류 28개로 재고 있었다. 그때 "원본 상관관계 식은 기준열이 밀린 오류"라고 적었던 것은
 첫 칸만 보고 한 말로, 원본은 처음부터 업종끼리의 상관이다.
 
 재료 = wiseindex GridData. 등락률은 종가로 다시 나누지 않고 지수 회사가 따로 주는 값(둘째 자리)을 쓴다 — 5위 동점이 원본과 같아진다.
 원본 1,199일과 대조: 쏠림지수가 전날보다 오르고 내린 방향 1,165일 모두 같음, 최근 300일 값 차이 0.0004 이내,
-상관관계 0.0001 이내, 120일선 위 업종 수 400일 모두 같음.
+상관관계 0.0001 이내.
 
   wics_index_daily    — WICS 중분류 28개 지수 종가(주도 업종 표의 '등락' · 모멘텀이 쓴다. 이 파일은 쌓기만 한다)
-  sector_market_daily — 날짜별 롱숏 · 지수 · MACD · 시그널 · 쏠림지수 · 상관관계 · 브레드스 · 국면
+  sector_market_daily — 날짜별 롱숏 · 지수 · MACD · 시그널 · 쏠림지수 · 상관관계 · 등락 상위 5
 
 실행: 평일 19:55 · 21:30 잡 run() — 지수 회사가 당일 값을 19:30 무렵 올린다 / 전 기간 다시 python3 collect_sector_market.py --backfill
 """
@@ -57,13 +58,11 @@ WI26 = {'WI100': '에너지', 'WI110': '화학', 'WI200': '비철,목재등', 'W
         'WI630': 'IT가전', 'WI640': '디스플레이', 'WI700': '통신서비스', 'WI800': '유틸리티'}
 SKIP_PAIRS = {('WI640', 'WI700'), ('WI700', 'WI800')}     # 원본 시트에 없는 두 짝
 
-DATA_START = '2021-01-01'    # 120일선을 재려고 쏠림지수보다 먼저 받는다
+DATA_START = '2021-01-01'    # 상관관계는 쏠림지수보다 앞선 날부터 적는다
 CROWD_START = '2021-11-03'   # 원본 지수화의 첫날 — 바꾸면 값이 달라진다
 TOP_K = 5                    # 원본 RANK < 6
 FAST, SLOW, SIG = 12, 26, 9
 CORR_N = 30
-BREADTH_MA = 120
-REGIMES = ((0.60, 'trend'), (0.40, 'range'), (0.30, 'recover'), (0.0, 'contra'))
 WRITE_DAYS = 60              # 매일 다시 쓰는 범위(달력일)
 GRID_CODES, GRID_ROWS = 13, 500   # 한 번에 부를 수 있는 크기 — 26개를 한꺼번에 부르면 오류 페이지로 돌려보낸다
 
@@ -165,7 +164,6 @@ def compute(closes: dict, rets: dict, since: str = '') -> list:
 
     날짜 = 모든 업종에 종가가 있는 날. 등락률이 아직 안 올라온 마지막 날은 빼고, 중간이 비면 멈춘다(이어지는 값이 다 틀어진다)."""
     secs = list(closes)
-    n = len(secs)
     days = sorted(set.intersection(*(set(closes[s]) for s in secs)))
     lack = [d for d in days[1:] if d >= CROWD_START and any(d not in rets[s] for s in secs)]
     if lack:
@@ -191,11 +189,6 @@ def compute(closes: dict, rets: dict, since: str = '') -> list:
         if i >= CORR_N:
             w = days[i - CORR_N:i + 1]
             corr = _pair_corr({s: [closes[s][y] / closes[s][x] - 1 for x, y in zip(w, w[1:])] for s in secs})
-        above = None
-        if i + 1 >= BREADTH_MA:
-            w = days[i + 1 - BREADTH_MA:i + 1]
-            above = sum(closes[s][d] > sum(closes[s][x] for x in w) / BREADTH_MA for s in secs)
-        breadth = None if above is None else above / n
         out.append({'base_date': d,
                     'spread': None if spread is None else round(spread, 6),
                     'spread_idx': None if spread is None else round(idx, 4),
@@ -203,9 +196,7 @@ def compute(closes: dict, rets: dict, since: str = '') -> list:
                     'sig': None if sig is None else round(sig, 6),
                     'osc': None if sig is None else round(macd - sig, 6),
                     'corr30': None if corr is None else round(corr, 4),
-                    'breadth': None if breadth is None else round(breadth, 4),
-                    'n_above': above, 'n_sectors': n, 'top5': top5,
-                    'regime': None if breadth is None else next(k for th, k in REGIMES if breadth >= th)})
+                    'top5': top5})
     return out
 
 
@@ -248,7 +239,7 @@ def run(write_days: int | None = WRITE_DAYS, dry: bool = False) -> dict:
             sb.table(MKT).upsert(out[i:i + 500], on_conflict='base_date').execute()
     last = out[-1]
     log.info(f"[업종쏠림] {len(out)}일 {'계산(적지 않음)' if dry else '기록'} — 최신 {last['base_date']} 쏠림 {last['osc']} · "
-             f"상관 {last['corr30']} · 120일선 위 {last['n_above']}/{last['n_sectors']} ({last['regime']})")
+             f"상관 {last['corr30']}")
     return {'date': last['base_date'], 'days': len(out), 'last': last}
 
 

@@ -84,7 +84,7 @@ def test_since_only_trims_output():
     full = sm.compute(c, r)
     day = full[-10]['base_date']
     assert sm.compute(c, r, day) == full[-10:]
-    assert full[-1]['breadth'] is not None and full[-1]['regime'] in {'trend', 'range', 'recover', 'contra'}
+    assert 'regime' not in full[-1]                         # 날마다 매기는 국면은 원본에 없다 — 국면은 collect_kr_monthly
 
 
 def test_grid_pages_and_halves(monkeypatch):
