@@ -1069,16 +1069,29 @@ def job_flow_empty():
     except Exception as e:
         logging.error(f"❌ [업종수급] 오류: {e}")
         failed = failed or e
-    # ⑤ 업종 쏠림지수·브레드스 국면 — WICS 중분류 지수(wiseindex) + 코스피200 동일가중(KIS 1~2회)
-    try:
-        import collect_sector_market
-        n = collect_sector_market.run()
-        logging.info(f"=== [업종쏠림] 완료: {n}일 ===")
-    except Exception as e:
-        logging.error(f"❌ [업종쏠림] 오류: {e}")
-        failed = failed or e
     if failed:
         mark_failed(failed)
+
+
+@_job(holiday=True)
+def job_sector_market():
+    """평일 19:55 · 21:30 — 업종 쏠림지수 · 상관관계 · 국면(FnGuide 업종지수 26개, 원본과 같은 묶음) + WICS 중분류 지수 쌓기.
+
+    지수 회사가 당일 값을 19:30 무렵 올려서 저녁 수급 정산(18:50)에서 떼어 냈다 — 거기서는 늘 하루 전 값이 나왔다.
+    약 1분(KIS 호출 없음). 그날 값이 이미 있으면 건너뛰고, 21:30에도 없으면 실패로 알린다."""
+    try:
+        import collect_sector_market as sm
+        today = datetime.date.today().isoformat()
+        if sm.saved_day(sm.get_supabase_client()) >= today:
+            logging.info("=== [업종쏠림] 오늘 값이 이미 있음 — 건너뜀 ===")
+            return
+        r = sm.run()
+        if r['date'] < today and datetime.datetime.now().hour >= 21:
+            raise RuntimeError(f"업종지수가 아직 {r['date']} 값 — 오늘 값이 올라오지 않음")
+        logging.info(f"=== [업종쏠림] 완료: {r['date']} ({r['days']}일 기록) ===")
+    except Exception as e:
+        logging.error(f"❌ [업종쏠림] 오류: {e}")
+        mark_failed(e)
 
 
 @_job()

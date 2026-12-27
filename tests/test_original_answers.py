@@ -13,6 +13,7 @@ import pytest
 
 import collect_leading as cl
 import collect_sector_flow as sf
+import collect_sector_market as sm
 import original_basis as ob
 
 HERE = os.environ.get('BATI_ANSWERS') or os.path.join(os.path.expanduser('~'), 'OneDrive', '앱', 'BatiInvest', '원본 정답지', 'answers.json.gz')
@@ -83,3 +84,41 @@ def test_buy_lists_and_rising_trading_value(key):
 
 
 BUY, UP = .98, .89     # 292 / 296 · 168 / 188 — 거래대금 목록은 원본이 장중에 뽑은 날이 있어 시각이 다르다
+
+
+# ── 업종 쏠림지수 · 상관관계 (정답지 = 같은 폴더의 crowd.json.gz) ─────────────────────
+CROWD = os.path.join(os.path.dirname(HERE), 'crowd.json.gz')
+NAMES = ('spread', 'spread_idx', 'macd', 'sig', 'osc')
+
+
+@pytest.fixture(scope='module')
+def crowd():
+    if not os.path.exists(CROWD):
+        pytest.skip('쏠림지수 정답지가 이 컴퓨터에 없음')
+    with gzip.open(CROWD, 'rt', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def _gap(crowd, got, k, days):
+    return max(abs(got[d][NAMES[k]] - crowd['ans'][d][k]) for d in days if crowd['ans'][d][k] is not None)
+
+
+def test_crowding_formula_is_the_original(crowd, monkeypatch):
+    """원본 재료를 넣으면 다섯 칸이 모두 원본 숫자다 — 우리 식에 원본과 다른 곳이 없다"""
+    monkeypatch.setattr(sm, 'CORR_N', 10 ** 6)
+    before = {c: {'2021-11-02': 1.0, **v} for c, v in crowd['close'].items()}          # 원본 표의 첫 줄에도 등락률이 있다
+    got = {r['base_date']: r for r in sm.compute(before, crowd['ret'])}
+    assert sorted(got) == sorted(crowd['ans']) and len(got) == 1199
+    for k in range(5):
+        assert _gap(crowd, got, k, got) < 1e-4                                          # 우리는 여섯째 자리(지수화는 넷째)까지 적는다
+
+
+def test_crowding_from_our_source(crowd):
+    """우리가 받는 재료로도 같은 말을 하나 — 전날보다 오르고 내린 방향, 최근 값, 상관관계"""
+    out = sm.compute(crowd['grid_close'], crowd['grid_ret'], '2025-07-01')
+    got = {r['base_date']: r for r in out}
+    late = [d for d in sorted(crowd['ans']) if d in got]
+    assert len(late) == 304 and _gap(crowd, got, 4, late) < .0005
+    ans = [crowd['ans'][d][4] for d in late]
+    assert all((got[b]['osc'] > got[a]['osc']) == (y > x) for a, b, x, y in zip(late, late[1:], ans, ans[1:]))
+    assert max(abs(got[d]['corr30'] - crowd['corr'][d]) for d in late) < .0002

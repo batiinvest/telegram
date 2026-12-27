@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""원본과 달랐던 세 가지 (2026-12-26) — 쏠림지수 시그널 · 새 종목 첫 며칠 · 시가총액 상위 1,400 범위. DB · KIS는 가짜."""
+"""원본과 달랐던 세 가지 (2026-12-26 · 27) — 쏠림지수(업종지수 26개) · 새 종목 첫 며칠 · 시가총액 상위 1,400 범위. DB · KIS는 가짜."""
 import datetime as dt
 import math
 
@@ -12,7 +12,7 @@ import collect_utils as utils
 import fill_new_listings as fn
 
 
-# ── 쏠림지수 시그널 ───────────────────────────────────────────────────────────
+# ── 쏠림지수 ───────────────────────────────────────────────────────────
 def _closes(n, k):
     d0, out = dt.date(2026, 1, 1), {}
     for s in range(k):
@@ -23,21 +23,84 @@ def _closes(n, k):
     return out
 
 
-def test_signal_is_exponential_after_first_nine():
-    out = sm.compute(_closes(90, 8), {})
-    m = [r['macd'] for r in out if r['macd'] is not None]
-    s = [r['sig'] for r in out if r['macd'] is not None]
-    assert s[:8] == [None] * 8
-    want = sum(m[:9]) / 9                                   # 원본 J48 = AVERAGE(I40:I48)
-    assert s[8] == pytest.approx(want, abs=2e-6)
-    for i in range(9, len(m)):
-        want = m[i] * (2 / (9 + 1)) + want * (1 - 2 / (9 + 1))   # J49부터
-        assert s[i] == pytest.approx(want, abs=5e-6)
-    simple = sum(m[-9:]) / 9
-    assert abs(s[-1] - simple) > 1e-4                       # 옛 식(매일 단순평균)과는 다르다
-    for r in out:
-        if r['sig'] is not None:
-            assert r['osc'] == pytest.approx(r['macd'] - r['sig'], abs=2e-6)
+def _rets(closes):
+    out = {}
+    for s, v in closes.items():
+        d = sorted(v)
+        out[s] = {b: round((v[b] / v[a] - 1) * 100, 2) for a, b in zip(d, d[1:])}
+    return out
+
+
+def test_averages_start_from_simple_mean():
+    """원본 G26 = AVERAGE(12칸) · H40 = AVERAGE(26칸) · J48 = AVERAGE(9칸), 다음 칸부터 지수평균"""
+    c = _closes(90, 8)
+    out = sm.compute(c, _rets(c))
+    idx = [r['spread_idx'] for r in out]
+
+    def ema(x, n):
+        e = [None] * (n - 1) + [sum(x[:n]) / n]
+        for v in x[n:]:
+            e.append(v * (2 / (n + 1)) + e[-1] * (1 - 2 / (n + 1)))
+        return e
+    a, b = ema(idx, 12), ema(idx, 26)
+    macd = [x - y for x, y in zip(a[25:], b[25:])]
+    sig = ema(macd, 9)
+    assert [r['macd'] for r in out[:25]] == [None] * 25 and [r['osc'] for r in out[:33]] == [None] * 33
+    for r, m, s in zip(out[25:], macd, sig):
+        assert r['macd'] == pytest.approx(m, abs=1e-3)
+        if s is not None:
+            assert r['osc'] == pytest.approx(m - s, abs=1e-3)
+
+
+def test_fifth_place_tie_counts_both():
+    r = [3.3, 2.99, 2.86, 2.5, 2.3, 2.3, 1.0, -1.0]
+    assert sm._spread(r) == pytest.approx((sum(r[:6]) - sum(r[6:])) / 8)
+
+
+def test_pair_correlation_skips_the_two_missing_pairs():
+    import random
+    rnd = random.Random(1)
+    cols = {c: [rnd.gauss(0, 1) for _ in range(30)] for c in sm.WI26}
+    import statistics as st
+    ks = list(sm.WI26)
+    want = [st.correlation(cols[a], cols[b]) for i, a in enumerate(ks) for b in ks[i + 1:] if (a, b) not in sm.SKIP_PAIRS]
+    assert len(want) == 323 and sm._pair_corr(cols) == pytest.approx(sum(want) / 323)
+
+
+def test_missing_returns():
+    c = _closes(60, 8)
+    r = _rets(c)
+    days = sorted(c['S0'])
+    del r['S3'][days[-1]]                                   # 마지막 날 등락률이 아직 안 올라옴 → 그날은 뺀다
+    assert sm.compute(c, r)[-1]['base_date'] == days[-2]
+    del r['S3'][days[30]]                                   # 가운데가 비면 이어지는 값이 다 틀어지므로 멈춘다
+    with pytest.raises(ValueError):
+        sm.compute(c, r)
+
+
+def test_since_only_trims_output():
+    c = _closes(150, 8)
+    r = _rets(c)
+    full = sm.compute(c, r)
+    day = full[-10]['base_date']
+    assert sm.compute(c, r, day) == full[-10:]
+    assert full[-1]['breadth'] is not None and full[-1]['regime'] in {'trend', 'range', 'recover', 'contra'}
+
+
+def test_grid_pages_and_halves(monkeypatch):
+    calls = []
+
+    def page(codes, item, start, n):
+        calls.append((len(codes), item, n))
+        ms = 1766588400000 - (n - 1) * 86400000
+        return [{'TOT_ROW': 600, 'TRD_DT': f'/Date({ms})/', **{f'IDX{k}_VAL1': k + n for k in range(1, len(codes) + 1)}}]
+    monkeypatch.setattr(sm, '_grid_page', page)
+    g = sm.fetch_grid(2)
+    assert calls == [(13, 2, 1), (13, 2, 2)] * 2 and len(g) == 26
+    assert g['WI800'] == {'2025-12-25': 14.0, '2025-12-24': 15.0}
+    monkeypatch.setattr(sm, '_grid_page', lambda *a: [])
+    with pytest.raises(RuntimeError):
+        sm.fetch_grid(1)
 
 
 # ── 새 종목 첫 며칠 ───────────────────────────────────────────────────────────
