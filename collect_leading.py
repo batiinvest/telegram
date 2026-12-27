@@ -213,7 +213,8 @@ BUY3 = ('pef_buy_amt', 'trust_buy_amt', 'pension_buy_amt')   # 사모·투신·�
 def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
     """업종 관심도 — 원본 「외국인기관수급오실레이터 (업종)」 업종비중 시트.
 
-    rows에는 스팩도 들어온다 — 원본 업종 거래대금이 스팩을 센다(spac_trades.py).
+    rows에는 스팩 · 리츠도 들어온다 — 원본 업종 거래대금이 센다. mid_of는 판정일의 업종 하나를 20일 모두에 쓴다(원본과 같음).
+    둘 다 장부(original_basis.py)에서 온다. 지난 날 거래대금은 확정값, 판정일은 장 마감 값이다(collect_flow_empty.sync_buy).
     거래대금: 판정일 합, 최근 5·20거래일 평균(판정일 포함 — DataGuide 5일평균거래대금과 같게).
       원본은 '최근일 − 5일평균', '최근일 − 20일평균'(억원)을 본다.
     연기금·사모·투신 매수대금('1일 유동성 투여'): KIS가 전일까지만 줘 판정일보다 하루 늦은 날이
@@ -626,14 +627,15 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     since = (date.fromisoformat(target) - timedelta(days=45)).isoformat()
     rows = _load_window(companies, since)
     flows, flow_days = sector_flows(rows, mid_of, target)
-    # 원본 업종비중 시트는 스팩까지 센다 — 업종 거래대금에만 더하고 종목 조건에는 넣지 않는다(spac_trades.py)
-    spac = []
+    # 업종 거래대금은 원본처럼 상장 종목 전부로 — 스팩 · 리츠와 그날 업종은 장부에서 읽는다. 종목 조건에는 넣지 않는다
+    out_rows, mid_all = [], mid_of
     try:
-        import spac_trades
-        spac = spac_trades.load({c['code'] for c in companies}, {r['base_date'] for r in rows})
+        import original_basis
+        basis = original_basis.sync(sb, {c['code'] for c in companies}, sorted({r['base_date'] for r in rows if r['base_date'] <= target}), dry)
+        out_rows, mid_all = basis.market_rows({r['base_date'] for r in rows}), basis.mid_of(target, mid_of)
     except Exception as e:
-        log.warning(f'[주도업종] 스팩 거래대금을 못 읽어 빼고 계산합니다: {e}')
-    interest = sector_interest(rows + spac, {**mid_of, **{r['stock_code']: spac_trades.MID for r in spac}}, target)
+        log.warning(f'[주도업종] 원본 기준 장부를 못 맞춰 우리 명단만으로 업종 거래대금을 계산합니다: {e}')
+    interest = sector_interest(rows + out_rows, mid_all, target)
     lists = buy_lists_by_day(rows, target)
     buys = buy_ranks(lists, mid_of)
     kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)

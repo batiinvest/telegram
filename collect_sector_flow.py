@@ -1,224 +1,45 @@
-"""업종 수급 오실레이터 — WICS 중분류 × 시장(합산·코스피·코스닥)
+"""업종지수 수급 오실레이터 — 원본 「외국인기관수급오실레이터 (업종)」 시트의 업종지수 68개와 코스피 · 코스닥 (2026-12-27).
 
-원본: 태린이아빠 「외국인기관수급오실레이터 (업종)(태린이아빠)(매일).xlsm」 (20260918.zip)
-  시기외 = 업종 5일 누적 (외국인+기관) 순매수대금 ÷ 업종 시가총액
-  오실   = MACD(EMA 2/13 − EMA 2/27) − 시그널(EMA 2/10), EMA는 첫 값에서 시작
+원본의 식
+  시기외 = 5일 누적 (외국인+기관) 순매수대금 ÷ 시가총액
+  오실   = MACD(EMA 2/13 − EMA 2/27) − 시그널(EMA 2/10), EMA는 첫 값에서 시작, 최근 77거래일
   그래프뽑기 = 기간 안 분위수(상위10·25·평균·하위25·하위10)로 현재 위치를 본다
-원본은 DataGuide 업종 지수 수급(WISE 섹터·KRX·테마 69개 혼합)을 쓴다. 여기서는 종목 수급을
-WICS로 합친다 — 원본 반도체와반도체장비(코스피 G4530) 칸과 60거래일 대조: 5일 순매수 상관 0.998·
-부호 97%·크기 97%, 시가총액은 우선주가 빠져 8% 작다(09-29 실측).
+식은 종목 수급 오실레이터(collect_flow_empty)와 같은 함수(_osc_window·_position·_stage)를 쓴다 — 상수를 바꾸면 종목 · 업종이 함께 바뀐다.
 
-계산은 종목 수급 오실레이터(collect_flow_empty)와 같은 함수(_osc_window·_position·_stage)를 쓴다 —
-MACD 상수를 바꾸면 종목·업종이 함께 바뀐다.
+[무엇을 더하나] 원본은 DataGuide의 지수 수급 · 시가총액을 읽는다. 우리는 그날 그 지수에 든 종목의 (주식 수 × 종가)를 더한다
+  — 원본의 종목 순매수도 주식 수 × 종가다(9월 4,000칸 중 3,963칸이 1백만원 안에서 같음). 구성종목 · 스팩 · 리츠는 장부(original_basis)에서 읽는다.
+  지난 날은 그날의 구성종목으로 더한다. 34개 세부 업종(collect_sector_theme)은 한 목록을 온 기간에 쓴다 — 두 원본의 방식이 다르다.
 
-두 표
-  sector_flow_daily — 날짜 × WICS 소분류 × 시장 원자료 합계(순매수 금액·시가총액·커버리지).
-                      중분류·섹터·WI26 등 어떤 묶음도 여기서 다시 합친다. market_data와 달리
-                      보존 제한이 없어 이력이 계속 쌓인다.
-  sector_flow_osc   — 날짜 × 중분류 × 시장(ALL·KOSPI·KOSDAQ) 오실레이터·수급 칸·단계.
+[저장] market_snapshot kind='sector_index', base_date = 마지막 거래일. 모양은 세부 업종(sector_theme)과 같다(화면이 같은 함수로 그림).
+  날짜별 합계가 들어 있어 최근 SYNC_DAYS일만 다시 더하고 그 앞은 앞 회차 것을 잇는다. 지난 줄은 KEEP_DAYS일 남긴다.
 
-실행
-  매일(18:50 잡, 수급 정산 뒤) run() — 최근 45일을 market_data(재정산된 값)로 다시 합치고
-      오실레이터를 다시 계산해 최근 WRITE_DAYS일을 쓴다.
-  일회성 backfill(start) — market_data에 전종목 행이 없는 과거(08-23 이전)를 KIS 종목별 일별
-      수급(FHPTJ04160001, 30거래일씩 거슬러 감)으로 채운다. 시가총액 = 현재 상장주식수 × 그날 종가.
-      python3 collect_sector_flow.py --backfill 2025-09-01 [--rate 8]
-      python3 collect_sector_flow.py --from-cache      # 받아 둔 원자료로 다시 쓰기
+[지난 이야기] 2026-12-27까지는 WICS 중분류 28개 × 시장으로 계산해 sector_flow_daily · sector_flow_osc 표에 썼다.
+  원본과 묶음이 달라(28개 중 13개만 겹침) 그만뒀다. 두 표는 더 쓰지도 읽지도 않는다.
+
+실행: 매일 18:50 잡(수급 정산 · 주도 업종 뒤) run() / 손으로 python3 collect_sector_flow.py [--dry] [--days 달력일]
 """
-
-import json
+import argparse
 import logging
-import os
 import statistics
-import sys
-import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
-from db_utils import fetch_all_pages
+from db_utils import fetch_all_pages, prune_snapshot
 
 log = logging.getLogger(__name__)
 
-DAILY = 'sector_flow_daily'
-OSC = 'sector_flow_osc'
-MARKETS = ('KOSPI', 'KOSDAQ')
-GROUPS = ('ALL',) + MARKETS
-SYNC_DAYS = 45        # 매일 market_data로 다시 합치는 범위(달력일) — 수급 정산(30거래일)을 덮는다
-WRITE_DAYS = 40       # 매일 다시 쓰는 오실레이터 범위(달력일)
+TABLE, KIND = 'market_snapshot', 'sector_index'
+KEEP_DAYS = 20        # 저장 줄 보존(달력일)
+SYNC_DAYS = 45        # market_data로 다시 더하는 범위(달력일) — 수급 정산(30거래일)을 덮는다
 MIN_COVER = 0.9       # 그날 업종 시가총액 중 수급이 있는 비중이 이보다 작으면 그날은 뺀다
 FULL_DAY = 0.9        # market_data 한 날의 행 수가 최대의 이 비율 이상이어야 전종목 날로 본다
-CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seed', 'sector_flow_raw.json')
+STOCKS = 40           # 화면에 보일 구성종목 수(시가총액 큰 차례)
+EOK = 10 ** 8
 
 
-# ── 원자료 합계 ───────────────────────────────────────────────────────────────
-
-def _companies(sb) -> dict:
-    """{code: (wics_code, market)} — WICS 소분류와 시장이 있는 상장사."""
-    rows = fetch_all_pages(sb.table('companies').select('code,market,wics_code')
-                             .eq('active', True).order('code'))
-    return {r['code']: (r['wics_code'], r['market']) for r in rows
-            if r.get('wics_code') and r.get('market') in MARKETS}
-
-
-def _aggregate(items, comp: dict) -> dict:
-    """items: (date, code, net_qty|None, price, cap) → {(date, wics_code, market): 합계}"""
-    agg = defaultdict(lambda: {'net_amt': 0, 'cap': 0, 'cap_flow': 0, 'n_stocks': 0, 'n_flow': 0})
-    for d, code, net, price, cap in items:
-        key = comp.get(code)
-        if not key or not price or not cap:
-            continue
-        a = agg[(d, key[0], key[1])]
-        a['cap'] += cap
-        a['n_stocks'] += 1
-        if net is not None:
-            a['net_amt'] += net * price
-            a['cap_flow'] += cap
-            a['n_flow'] += 1
-    return agg
-
-
-def _write_daily(sb, agg: dict) -> int:
-    rows = [{'base_date': d, 'wics_code': w, 'market': m,
-             **{k: int(round(v)) for k, v in a.items()}}
-            for (d, w, m), a in sorted(agg.items())]
-    for i in range(0, len(rows), 1000):
-        sb.table(DAILY).upsert(rows[i:i + 1000], on_conflict='base_date,wics_code,market').execute()
-    return len(rows)
-
-
-def sync_daily(sb, comp: dict, days: int = SYNC_DAYS) -> int:
-    """최근 days일 — market_data(수급 정산을 거친 값)로 소분류 합계를 다시 쓴다."""
-    since = (date.today() - timedelta(days=days)).isoformat()
-    codes = sorted(comp)
-
-    def page(chunk):
-        from collect_flow_empty import _thread_client
-        return fetch_all_pages(
-            _thread_client().table('market_data')
-              .select('stock_code,base_date,price,market_cap,foreign_net_buy,institution_net_buy')
-              .in_('stock_code', chunk).gte('base_date', since)
-              .order('base_date').order('stock_code'))
-    rows = []
-    with ThreadPoolExecutor(4) as ex:
-        for part in ex.map(page, [codes[i:i + 200] for i in range(0, len(codes), 200)]):
-            rows += part
-    # 전종목 행이 없던 날(08-23 이전, 모니터링 종목만)은 합계가 업종을 대표하지 못한다 — 백필 몫
-    per_day = defaultdict(int)
-    for r in rows:
-        per_day[r['base_date']] += 1
-    top = max(per_day.values(), default=0)
-    full = {d for d, n in per_day.items() if n >= top * FULL_DAY}
-
-    def net(r):
-        f, i = r['foreign_net_buy'], r['institution_net_buy']
-        return None if f is None and i is None else (f or 0) + (i or 0)
-    agg = _aggregate(((r['base_date'], r['stock_code'], net(r), r['price'], r['market_cap'])
-                      for r in rows if r['base_date'] in full), comp)
-    n = _write_daily(sb, agg)
-    log.info(f"[업종수급] market_data {len(full)}일 → 소분류 합계 {n}행")
-    return n
-
-
-# ── 백필 (과거 전종목) ─────────────────────────────────────────────────────────
-
-def _shares(sb, codes: list) -> dict:
-    """{code: 상장주식수} — 최신 market_data의 시가총액 ÷ 종가."""
-    latest = sb.table('market_data').select('base_date').order('base_date', desc=True) \
-               .limit(1).execute().data[0]['base_date']
-    rows = fetch_all_pages(sb.table('market_data').select('stock_code,price,market_cap')
-                             .eq('base_date', latest).order('stock_code'))
-    return {r['stock_code']: r['market_cap'] / r['price'] for r in rows
-            if r.get('price') and r.get('market_cap') and r['stock_code'] in codes}
-
-
-def backfill(start: str, rate: int = 8, workers: int = 6) -> int:
-    """start(YYYY-MM-DD)부터 어제까지 — KIS 종목별 일별 수급으로 소분류 합계를 채운다.
-
-    호출 약 (거래일/30)×종목 수. 봇과 KIS 한도(초당 15)를 나누도록 이 프로세스는 rate로 낮춘다.
-    받은 원자료는 CACHE에 먼저 저장한다 — 표가 없거나 쓰기에 실패해도 --from-cache로 다시 쓴다.
-    """
-    from collect_flow_empty import _fetch_daily_raw
-    from managers import kis_rate_limiter, safe_int
-    kis_rate_limiter.max_calls = rate
-    sb = get_supabase_client()
-    comp = _companies(sb)
-    shares = _shares(sb, set(comp))
-    codes = sorted(c for c in comp if c in shares)
-    t0 = time.time()
-
-    def walk(code):
-        got, anchor = {}, date.today() - timedelta(days=1)
-        for _ in range(20):   # 안전장치 — 1년이면 9회 안팎
-            part = _fetch_daily_raw(code, anchor.strftime('%Y%m%d'))
-            if not part:
-                break
-            for d, r in part.items():
-                if d < start:
-                    continue
-                f = str(r.get('frgn_ntby_qty') or '').strip()
-                o = str(r.get('orgn_ntby_qty') or '').strip()
-                px = safe_int(r.get('stck_clpr'))
-                if px:
-                    got[d] = [None if not (f or o) else safe_int(f) + safe_int(o), px]
-            oldest = min(part)
-            if oldest <= start:
-                break
-            anchor = datetime.strptime(oldest, '%Y-%m-%d').date() - timedelta(days=1)
-        return code, got
-
-    raw, failed = {}, 0
-    with ThreadPoolExecutor(workers) as ex:
-        for n, (code, got) in enumerate(ex.map(walk, codes), 1):
-            if got:
-                raw[code] = got
-            else:
-                failed += 1
-            if n % 250 == 0:
-                log.info(f"[업종수급 백필] 조회 {n}/{len(codes)} ({time.time() - t0:.0f}초)")
-    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    with open(CACHE, 'w', encoding='utf-8') as f:
-        json.dump({'start': start, 'shares': {c: shares[c] for c in raw}, 'raw': raw}, f)
-    log.info(f"[업종수급 백필] 조회 완료 {len(raw)}종목(실패 {failed}) · {time.time() - t0:.0f}초 · 캐시 {CACHE}")
-    if not _has_schema(sb):
-        log.warning('[업종수급 백필] sql/sector_flow.sql 미실행 — 캐시만 저장. 실행 후 --from-cache')
-        return 0
-    return write_cache(sb, comp)
-
-
-def write_cache(sb=None, comp: dict | None = None) -> int:
-    """CACHE 원자료 → 소분류 합계 쓰기 → 최근분은 market_data로 덮기 → 오실레이터 전체 계산."""
-    sb = sb or get_supabase_client()
-    comp = comp or _companies(sb)
-    with open(CACHE, encoding='utf-8') as f:
-        cache = json.load(f)
-    sh = cache['shares']
-    items = ((d, code, v[0], v[1], sh[code] * v[1])
-             for code, days in cache['raw'].items() for d, v in days.items())
-    n = _write_daily(sb, _aggregate(items, comp))
-    log.info(f"[업종수급 백필] 소분류 합계 {n}행 기록")
-    sync_daily(sb, comp)                       # 정산된 market_data 값이 있는 최근분은 그것으로
-    compute_osc(sb, write_days=None)
-    return n
-
-
-# ── 오실레이터 ────────────────────────────────────────────────────────────────
-
-def _series(rows: list) -> tuple:
-    """소분류 행 → ({(mid, group): {date: [net, cap_flow, cap]}}, 거래일 목록)"""
-    acc = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
-    dates = set()
-    for r in rows:
-        mid = r['wics_code'][:5]
-        dates.add(r['base_date'])
-        for g in ('ALL', r['market']):
-            a = acc[(mid, g)][r['base_date']]
-            a[0] += r['net_amt'] or 0
-            a[1] += r['cap_flow'] or 0
-            a[2] += r['cap'] or 0
-    return acc, sorted(dates)
-
+# ── 식 — 세부 업종(collect_sector_theme)도 함께 쓴다 ─────────────────────────
 
 def _x_series(days: dict, dates: list) -> list:
     """5일 비율 x(d) = Σ(d-4..d) 순매수 금액 ÷ 그날 수급 있는 시가총액 × 100(%) — 5일 모두 유효해야."""
@@ -241,80 +62,178 @@ def _gauge(vals: list) -> dict:
             'cur': round(cur, 6), 'prev': round(vals[-2], 6)}
 
 
-def compute_osc(sb, write_days: int | None = WRITE_DAYS) -> int:
-    """소분류 합계 전체 → 중분류 × 시장 오실레이터·수급 칸·단계. write_days=None이면 전체를 쓴다.
-
-    날마다 '그날 원본이 보여줄 값'을 적는다 — 그날까지 최근 OSC_DAYS(77)거래일 자료로 EMA를 새로
-    시작한 오실레이터의 마지막 값과 그 계산의 칸·위치(원본 「업종_시가총액_오실레이터」도 77거래일).
-    """
-    from collect_flow_empty import _osc_window, _position, _stage, OSC_WARMUP, SPAN, MIN_SER
-    rows = fetch_all_pages(sb.table(DAILY)
-                           .select('base_date,wics_code,market,net_amt,cap,cap_flow')
-                           .order('base_date').order('wics_code').order('market'))
-    names = {}
-    for c in fetch_all_pages(sb.table('companies').select('wics_code,wics_mid').eq('active', True)
-                             .not_.is_('wics_code', 'null').order('code')):
-        if c.get('wics_mid'):
-            names.setdefault(c['wics_code'][:5], c['wics_mid'])
-    acc, dates = _series(rows)
-    since = None if write_days is None else (date.today() - timedelta(days=write_days)).isoformat()
-
+def series(v: dict, dates: list) -> dict:
+    """한 묶음의 날짜별 합계 {날짜: [순매수(원), 수급 있는 시총, 시총]} → 화면이 읽는 칸(x·pct·gauge·stage·net·cap·cf·osc)."""
+    from collect_flow_empty import MIN_SER, OSC_WARMUP, SPAN, _osc_window, _position, _stage
+    xs, osc, last = _x_series(v, dates), {}, None
     at = {d: i for i, d in enumerate(dates)}
-    out = []
-    for (mid, g), days in acc.items():
-        xs = _x_series(days, dates)
-        for d, x in xs:
-            if since and d < since:
-                continue
-            run = [v for _, v in _osc_window(xs, dates[:at[d] + 1])]   # 그날까지 최근 77거래일로 계산
-            if len(run) <= OSC_WARMUP:              # EMA가 막 시작한 날은 적지 않는다(예전과 같게)
-                continue
-            o = run[-1]
-            win = run[OSC_WARMUP:][-SPAN:]          # 칸 = 워밍업 뒤 최근 SPAN개
-            gauge = _gauge(win) if len(win) >= MIN_SER else None
-            if gauge:
-                gauge.update(_position(run) or {})   # p·n·d5 — 종목과 같은 계산(워밍업 안 뺌)
-            net, capf, cap = days[d]
-            out.append({'base_date': d, 'mid_code': mid, 'market': g, 'name': names.get(mid),
-                        'x': round(x, 6), 'osc': round(o, 7),
-                        'pct': round(sum(1 for v in win if v < o) / len(win) * 100, 1) if gauge else None,
-                        'gauge': gauge, 'stage': _stage(gauge),
-                        'cover': round(capf / cap, 4) if cap else None})
-    for i in range(0, len(out), 1000):
-        sb.table(OSC).upsert(out[i:i + 1000], on_conflict='base_date,mid_code,market').execute()
-    last = max((r['base_date'] for r in out), default=None)
-    log.info(f"[업종수급] 오실레이터 {len(out)}행 기록 (최신 {last})")
-    return len(out)
+    for d, _ in xs:
+        run = [o for _, o in _osc_window(xs, dates[:at[d] + 1])]     # 그날 원본이 보여 줄 값(최근 77거래일로 새로 계산)
+        if len(run) > OSC_WARMUP:
+            osc[d], last = run[-1], run
+    gauge = pct = None
+    if last and dates[-1] in osc:
+        win = last[OSC_WARMUP:][-SPAN:]
+        if len(win) >= MIN_SER:
+            gauge = {**_gauge(win), **(_position(last) or {})}
+            pct = round(sum(1 for o in win if o < last[-1]) / len(win) * 100, 1)
+    return {'x': round(xs[-1][1], 6) if xs and xs[-1][0] == dates[-1] else None, 'pct': pct, 'gauge': gauge, 'stage': _stage(gauge),
+            'net': [round(v[d][0] / EOK, 2) if d in v else None for d in dates],
+            'cap': [round(v[d][2] / EOK) if d in v else None for d in dates],
+            'cf': {d: round(v[d][1] / EOK) for d in dates if d in v and v[d][1] != v[d][2]},
+            'osc': [round(osc[d], 6) if d in osc else None for d in dates]}
 
 
-def _has_schema(sb) -> bool:
-    try:
-        sb.table(OSC).select('mid_code').limit(1).execute()
-        sb.table(DAILY).select('wics_code').limit(1).execute()
-        return True
-    except Exception:
-        return False
+# ── 합계 ──────────────────────────────────────────────────────────────────────
+
+def add_up(sums: dict, rows, inside: dict):
+    """market_data 모양의 행을 {지수: {날짜: [순매수, 수급 있는 시총, 시총]}}에 더한다. inside {날짜: {코드: (지수, …)}}"""
+    for r in rows:
+        px, cap = r.get('price'), r.get('market_cap')
+        if not px or not cap:
+            continue
+        f, i = r.get('foreign_net_buy'), r.get('institution_net_buy')
+        net = None if f is None and i is None else ((f or 0) + (i or 0)) * px
+        for k in (inside.get(r['base_date']) or {}).get(r['stock_code'], ()):
+            a = sums[k][r['base_date']]
+            a[2] += cap
+            if net is not None:
+                a[0] += net
+                a[1] += cap
 
 
-def run() -> int:
-    """매일 — 수급 정산 뒤. 최근분 합계를 다시 쓰고 오실레이터를 다시 계산한다."""
+def _inside(basis, days: list, small: dict, market: dict) -> dict:
+    """날짜마다 {코드: (그 종목이 든 지수, …)} — 목록이 앞날과 같으면 다시 만들지 않고 함께 쓴다."""
+    import original_basis as ob
+    market = {**market, **{c: v[2] for c, v in basis.names.items()}}
+    out, made = {}, {}
+    for d in days:
+        row = basis.list_of(d) or {}
+        key = repr([row.get('wi'), row.get('etf')])
+        if key not in made:
+            by = defaultdict(list)
+            for k, codes in ob.members(row, small, market, basis.kinds).items():
+                for c in codes:
+                    by[c].append(k)
+            made[key] = {c: tuple(ks) for c, ks in by.items()}
+        out[d] = made[key]
+    return out
+
+
+def _sum_market(codes: list, since: str, inside: dict) -> tuple:
+    """market_data를 200종목씩 읽어 바로 더한다 → (합계, {날짜: 시세가 있는 종목 수}). 8만여 행을 한꺼번에 들고 있지 않는다."""
+    from collect_flow_empty import _thread_client
+
+    def page(chunk):
+        part = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
+        rows = fetch_all_pages(
+            _thread_client().table('market_data')
+              .select('stock_code,base_date,price,market_cap,foreign_net_buy,institution_net_buy')
+              .in_('stock_code', chunk).gte('base_date', since).order('stock_code').order('base_date'))
+        add_up(part, rows, inside)
+        return part, Counter(r['base_date'] for r in rows if r['price'] and r['market_cap'])
+    sums, seen = defaultdict(lambda: defaultdict(lambda: [0, 0, 0])), Counter()
+    with ThreadPoolExecutor(4) as ex:
+        for part, n in ex.map(page, [codes[i:i + 200] for i in range(0, len(codes), 200)]):
+            seen.update(n)
+            for k, v in part.items():
+                for d, a in v.items():
+                    b = sums[k][d]
+                    b[0], b[1], b[2] = b[0] + a[0], b[1] + a[1], b[2] + a[2]
+    return sums, seen
+
+
+def full_days(seen: dict) -> list:
+    """전 종목이 저장된 거래일(오름차순) — 장중에 일부만 들어온 날은 합계가 업종을 대표하지 못한다."""
+    top = max(seen.values(), default=0)
+    return sorted(d for d, n in seen.items() if n >= top * FULL_DAY)
+
+
+# ── 저장 모양 ─────────────────────────────────────────────────────────────────
+
+def unpack(p: dict | None) -> dict:
+    """저장된 payload → {지수: {날짜: [순매수, 수급 있는 시총, 시총]}}"""
+    return {t['etf']: {d: [n * EOK, (t.get('cf') or {}).get(d, c) * EOK, c * EOK]
+                       for d, n, c in zip(p['dates'], t['net'], t['cap']) if n is not None and c}
+            for t in (p or {}).get('themes') or []}
+
+
+def build(sums: dict, stocks: dict) -> dict:
+    """{지수: {날짜: 합계}} · {지수: [(코드, 이름, 시총)]} → payload. 마지막 날 합계가 없는 지수는 뺀다."""
+    import original_basis as ob
+    from collect_sector_theme import MAX_DATES
+    dates = sorted({d for v in sums.values() for d in v})[-MAX_DATES:]
+    if not dates:
+        raise RuntimeError('업종지수 수급 — 합계할 날이 없습니다')
+    themes = []
+    for code, name, *_ in ob.INDEXES:
+        v = sums.get(code)
+        if not v or dates[-1] not in v:
+            log.warning(f'[업종지수] {code} {name} — {dates[-1]} 합계 없음, 뺌')
+            continue
+        cur = sorted(stocks.get(code) or [], key=lambda s: (-s[2], s[0]))
+        themes.append({'name': name, 'etf': code, 'etf_name': ob.index_source(code), 'fixed': False, 'n': len(cur),
+                       'stocks': [[c, n, round(cap / EOK)] for c, n, cap in cur[:STOCKS]], **series(v, dates)})
+    return {'asof': dates[-1], 'dates': dates, 'n': len(themes), 'themes': themes}
+
+
+def compute(sb, days: int = SYNC_DAYS) -> dict:
+    """최근 days일을 다시 더하고 그 앞은 저장된 것을 이어 payload를 만든다(쓰지 않음)."""
+    import original_basis as ob
+    before = sb.table(TABLE).select('payload').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
+    since = (date.today() - timedelta(days=days)).isoformat()
+    basis = ob.load(sb, since)
+    if not basis.lists:
+        raise RuntimeError('원본 기준 장부가 비어 있습니다 — collect_leading이 먼저 돌아야 합니다')
+    newest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data[0]['base_date']
+    if newest not in basis.lists:
+        log.warning(f'[업종지수] 장부에 {newest} 줄이 없어 앞날 구성종목으로 계산합니다')
+    # 상장이 없어진 회사도 넣는다 — 지난 날에는 그 지수에 들어 있었고, 자료가 없는 날은 저절로 빠진다
+    comp = [c for c in fetch_all_pages(sb.table('companies').select('code,name,market,wics_code').order('code')) if c['code'] not in basis.names]
+    small = {c['code']: c['wics_code'] for c in comp if c.get('wics_code')}
+    market = {c['code']: c['market'] for c in comp}
+    inside = _inside(basis, sorted({*basis.lists, newest}), small, market)
+    sums, seen = _sum_market(sorted(market), since, inside)
+    full = [d for d in full_days(seen) if d in inside]
+    add_up(sums, basis.market_rows(full), inside)
+
+    merged = unpack(before[0]['payload'] if before else None)
+    for k, v in sums.items():
+        merged.setdefault(k, {}).update({d: a for d, a in v.items() if d in full})
+    last, names = full[-1], {**{c['code']: c['name'] for c in comp}, **{c: v[0] for c, v in basis.names.items()}}
+    caps = {r['stock_code']: r['market_cap'] for r in fetch_all_pages(
+        sb.table('market_data').select('stock_code,market_cap').eq('base_date', last).order('stock_code')) if r.get('market_cap')}
+    caps.update({c: v[1] for c, v in (basis.rows.get(last) or {}).items() if v[1]})
+    stocks = defaultdict(list)
+    for c, ks in inside[last].items():
+        if c in caps:
+            for k in ks:
+                stocks[k].append((c, names.get(c, c), caps[c]))
+    p = build(merged, stocks)
+    p['comp_day'] = (basis.list_of(last) or {}).get('from')
+    return p
+
+
+def run(dry: bool = False, days: int = SYNC_DAYS) -> int:
+    """매일 — 수급 정산과 장부 맞추기(collect_leading) 뒤. 저장한 묶음 수를 돌려준다."""
     sb = get_supabase_client()
-    if not _has_schema(sb):
-        log.warning('[업종수급] sql/sector_flow.sql 미실행 — 건너뜀')
-        return 0
-    sync_daily(sb, _companies(sb))
-    return compute_osc(sb)
+    p = compute(sb, days)
+    if not dry:
+        sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p, 'updated_at': datetime.now(timezone.utc).isoformat()},
+                               on_conflict='kind,base_date', returning='minimal').execute()
+        prune_snapshot(sb, TABLE, KIND, (date.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).isoformat())
+    top = sorted((t for t in p['themes'] if t['osc'][-1] is not None), key=lambda t: -t['osc'][-1])
+    log.info(f"[업종지수] {'dry-run ' if dry else ''}{p['asof']} · 묶음 {p['n']} · {len(p['dates'])}일 · 구성종목 {p['comp_day']}"
+             + (f" · 가장 높음 {top[0]['name']} {top[0]['osc'][-1]:+.4f}% · 가장 낮음 {top[-1]['name']} {top[-1]['osc'][-1]:+.4f}%" if top else ''))
+    return p['n']
 
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s - %(message)s')
     for _n in ('httpx', 'httpcore', 'hpack', 'urllib3'):
         logging.getLogger(_n).setLevel(logging.WARNING)
-    args = sys.argv[1:]
-    if '--backfill' in args:
-        rate = int(args[args.index('--rate') + 1]) if '--rate' in args else 8
-        backfill(args[args.index('--backfill') + 1], rate=rate)
-    elif '--from-cache' in args:
-        write_cache()
-    else:
-        run()
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dry', action='store_true', help='쓰지 않고 계산만')
+    ap.add_argument('--days', type=int, default=SYNC_DAYS, help='market_data로 다시 더할 범위(달력일)')
+    a = ap.parse_args()
+    print(f'완료: 묶음 {run(dry=a.dry, days=a.days)}개')

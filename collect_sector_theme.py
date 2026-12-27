@@ -8,7 +8,7 @@ collect_sector_theme.py — 업종 수급 오실레이터(원본 34개 업종) �
   34개 모두 0.01% 안에서 같다(지주사만 하루 0.23%). 9월 엑셀에 있는 10개 업종은 오실레이터도 상관 0.9984~0.9999.
   다른 점: 원본의 목록은 어느 하루(2026-11-02~12-09 사이)에 받은 것이고, 여기는 ETF가 바뀌면 그날 새 목록으로 바꾼다.
   원본 엑셀은 창의 첫날부터, 우리 공용 함수는 5일 합이 처음 생기는 날부터 EMA를 시작한다 — 마지막 값은 같고 창 앞쪽만 다르다.
-[계산] 식은 WICS 중분류 업종 수급(collect_sector_flow)과 같은 함수를 쓴다 — 상수를 바꾸면 종목 · 업종 · 여기가 함께 바뀐다.
+[계산] 식은 업종지수 수급(collect_sector_flow)과 같은 함수를 쓴다 — 상수를 바꾸면 종목 · 업종 · 여기가 함께 바뀐다.
   원본처럼 '한 목록'을 전 기간에 쓴다 — 날마다 그날의 구성으로 더하면 종목이 들고 난 날 시가총액 선이 가짜로 꺾인다
   (2026-12-11 생활소비재: 실제 −1.5%인데 −20.1%). 목록이 바뀌면 rebase가 지난 합계까지 새 목록으로 고친다. 바뀐 날은 hist에 적는다.
 [저장] 한 줄(그날)에 날짜별 순매수 · 시가총액 · 오실레이터를 모두 담는다. 다음 날은 앞 줄을 이어받아 최근 SYNC_DAYS일만 다시 더한다
@@ -236,8 +236,7 @@ def unpack(p: dict | None) -> tuple:
 
 def build(days: dict, hist: dict, etf_names: dict, stocks: dict) -> dict:
     """날짜별 합계 → 화면이 읽는 payload. stocks: {코드: (이름, 최신 시총)}."""
-    from collect_flow_empty import MIN_SER, OSC_WARMUP, SPAN, _osc_window, _position, _stage
-    from collect_sector_flow import _gauge, _x_series
+    from collect_sector_flow import series
     dates = sorted({d for v in days.values() for d in v})[-MAX_DATES:]
     if not dates:
         raise RuntimeError('업종 수급(34) — 합계할 날이 없습니다')
@@ -248,29 +247,13 @@ def build(days: dict, hist: dict, etf_names: dict, stocks: dict) -> dict:
         if not v or dates[-1] not in v:
             log.warning(f'[업종수급 34] {name} — {dates[-1]} 합계 없음, 뺌')
             continue
-        xs, osc, last = _x_series(v, dates), {}, None
-        for d, _ in xs:
-            run = [o for _, o in _osc_window(xs, dates[:dates.index(d) + 1])]     # 그날 원본이 보여 줄 값(최근 77거래일로 새로 계산)
-            if len(run) > OSC_WARMUP:
-                osc[d], last = run[-1], run
-        gauge = pct = None
-        if last and dates[-1] in osc:
-            win = last[OSC_WARMUP:][-SPAN:]
-            if len(win) >= MIN_SER:
-                gauge = {**_gauge(win), **(_position(last) or {})}
-                pct = round(sum(1 for o in win if o < last[-1]) / len(win) * 100, 1)
         h = hist[name]
         keep = [i for i, x in enumerate(h) if x[0] <= old]
         cur = [(c, *stocks[c]) for c in h[-1][1] if c in stocks]
         themes.append({
             'name': name, 'etf': code, 'etf_name': etf_names.get(name), 'fixed': name in FIXED, 'n': len(cur),
-            'x': round(xs[-1][1], 6) if xs and xs[-1][0] == dates[-1] else None, 'pct': pct, 'gauge': gauge, 'stage': _stage(gauge),
             'stocks': [[c, n, round(cap / EOK)] for c, n, cap in sorted(cur, key=lambda s: -s[2])],
-            'net': [round(v[d][0] / EOK, 2) if d in v else None for d in dates],
-            'cap': [round(v[d][2] / EOK) if d in v else None for d in dates],
-            'cf': {d: round(v[d][1] / EOK) for d in dates if d in v and v[d][1] != v[d][2]},
-            'osc': [round(osc[d], 6) if d in osc else None for d in dates],
-            'hist': h[keep[-1] if keep else 0:],
+            'hist': h[keep[-1] if keep else 0:], **series(v, dates),
         })
     return {'asof': dates[-1], 'dates': dates, 'n': len(themes), 'themes': themes}
 

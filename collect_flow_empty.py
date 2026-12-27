@@ -288,6 +288,8 @@ def _patch_rows(sb, rows: list, label: str) -> int:
 
     ⚠️ bulk_update_market_flow에 다른 컬럼만 보내면 안 된다 — 그 함수는 수급 두 컬럼을 늘
     덮어써서 NULL로 지운다. 부분 갱신은 반드시 이 함수로.
+    ⚠️ RPC는 정해진 칸(매수대금 · 빈집 · lead_flags 등)만 안다. 모르는 칸(trading_value)을 보내면 아무것도 안 고치고도
+    행 수를 돌려준다(12-27 15만 행이 그렇게 헛돌았다) → 거래대금은 _write_tv로.
     """
     done, rpc_ok = 0, True
     for i in range(0, len(rows), 1000):
@@ -329,20 +331,50 @@ def _has_concept_schema(sb) -> bool:
         return False
 
 
+def _write_tv(sb, rows: list) -> int:
+    """market_data 거래대금만 고친다 — 이미 있는 행 [{stock_code, base_date, corp_name, trading_value}]만 넘길 것.
+
+    corp_name은 빈칸을 못 두는 열이라 읽은 값을 그대로 함께 보낸다. 돌려받은 값이 보낸 값과 같은 행만 센다.
+    """
+    done = 0
+    for i in range(0, len(rows), 500):
+        chunk = rows[i:i + 500]
+        want = {(r['stock_code'], r['base_date']): r['trading_value'] for r in chunk}
+        for attempt in range(3):
+            try:
+                got = sb.table('market_data').upsert(chunk, on_conflict='stock_code,base_date').execute().data or []
+                done += sum(want.get((g['stock_code'], g['base_date'])) == g['trading_value'] for g in got)
+                break
+            except Exception as e:
+                err = e
+                time.sleep(2 * (attempt + 1))
+        else:
+            log.warning(f'[확정 거래대금] {len(chunk)}행 쓰기 실패: {str(err)[:120]}')
+    if done < len(rows):
+        log.warning(f'[확정 거래대금] {len(rows)}행 중 {done}행만 들어갔습니다')
+    return done
+
+
 def sync_buy(sb, codes: list) -> dict:
-    """매일 — 전종목 투자자 유형별 매수대금(사모·투신·연기금·외국인) 30거래일을 맞춘다.
+    """매일 — 전종목 투자자 유형별 매수대금(사모·투신·연기금·외국인)과 지난 날 거래대금 30거래일을 맞춘다.
 
     FHPTJ04160001은 오늘 날짜를 못 받아 어제부터 거슬러 오른다 → 전일까지 채워진다.
+
+    거래대금 — 장 마감 때 저장한 값에는 그 뒤 시간외 거래가 빠져 있어 확정값보다 5% 안팎(많은 날 24%) 적다. 원본 「업종비중」은
+    오늘만 장 마감 값이고 지난 날은 확정값이다(09-28 원본의 업종 평균과 견줘 0.5% 안에 드는 칸이 32 → 77/84). 그래서 가장
+    최근 거래일은 그대로 두고 그 앞 날만 고친다 — 고치지 않으면 '5일 평균보다 늘었다'가 늘 부풀려진다.
     """
     from managers import safe_int
     t0 = time.time()
     anchor = (date.today() - timedelta(days=1)).strftime('%Y%m%d')
     since = (date.today() - timedelta(days=SYNC_DAYS)).isoformat()
+    newest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data
+    newest = newest[0]['base_date'] if newest else ''
 
     def get(code):
         # 원자료(101필드×30일)는 스레드 안에서 4개 값으로 줄인다 — 그대로 넘기면 느린 응답
         # 하나가 순서를 막는 동안 완료분이 쌓여 메모리가 커진다(미리보기에서 480MB 실측)
-        out = {}
+        out, tvs = {}, {}
         for d, r in _fetch_daily_raw(code, anchor).items():
             if d < since:
                 continue
@@ -350,36 +382,46 @@ def sync_buy(sb, codes: list) -> dict:
                          for src in BUY_COLS.values())
             if any(v is not None for v in vals):
                 out[d] = vals
-        return code, out
+            tv = safe_int(r.get('acml_tr_pbmn'))
+            if tv and d < newest:                # 0은 거래가 멈춘 날이거나 빈칸 — 있던 값을 지우지 않는다
+                tvs[d] = tv
+        return code, out, tvs
 
-    fetched, failed = {}, 0
+    fetched, traded, failed = {}, {}, 0
     with ThreadPoolExecutor(WORKERS) as ex:
-        for code, got in ex.map(get, codes):
+        for code, got, tvs in ex.map(get, codes):
             if not got:
                 failed += 1
             for d, vals in got.items():
                 fetched[(code, d)] = vals
+            for d, tv in tvs.items():
+                traded[(code, d)] = tv
     t1 = time.time()
 
     cols = list(BUY_COLS)
 
     def page(chunk):
         return fetch_all_pages(
-            _thread_client().table('market_data').select('stock_code,base_date,' + ','.join(cols))
+            _thread_client().table('market_data').select('stock_code,base_date,corp_name,trading_value,' + ','.join(cols))
               .in_('stock_code', chunk).gte('base_date', since)
               .order('base_date').order('stock_code'))
-    db = {}
+    db, tv_rows = {}, []
     with ThreadPoolExecutor(4) as ex:
         for rows in ex.map(page, [codes[i:i + 200] for i in range(0, len(codes), 200)]):
             for r in rows:
-                db[(r['stock_code'], r['base_date'])] = tuple(r[c] for c in cols)
+                key = (r['stock_code'], r['base_date'])
+                db[key] = tuple(r[c] for c in cols)
+                if key in traded and traded[key] != r['trading_value']:
+                    tv_rows.append({'stock_code': key[0], 'base_date': key[1], 'corp_name': r['corp_name'], 'trading_value': traded[key]})
 
     rows = [dict(stock_code=c, base_date=d, **dict(zip(cols, v)))
             for (c, d), v in fetched.items() if (c, d) in db and db[(c, d)] != v]
     written = _patch_rows(sb, rows, '매수대금') if rows else 0
+    tv_written = _write_tv(sb, tv_rows) if tv_rows else 0
     log.info(f"[매수대금] {len(codes)}종목 조회 {t1 - t0:.0f}초(실패 {failed}) · 기준 {anchor} 이전 · "
-             f"변경 {len(rows)}행 · 기록 {written}행 · 총 {time.time() - t0:.0f}초")
-    return {'codes': len(codes), 'failed': failed, 'changed': len(rows), 'written': written}
+             f"변경 {len(rows)}행 · 기록 {written}행 · 확정 거래대금 {newest} 앞 {len(tv_rows)}행 중 {tv_written}행 · 총 {time.time() - t0:.0f}초")
+    return {'codes': len(codes), 'failed': failed, 'changed': len(rows), 'written': written,
+            'tv_changed': len(tv_rows), 'tv_written': tv_written}
 
 
 def _pct_ranks(vals: dict) -> dict:
