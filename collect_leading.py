@@ -36,6 +36,7 @@
     rs = 상대강도 0~100, rsm = 눈금으로 바꾸기 전 값(코스피와 견준 힘이 60 · 120 · 250일 평균보다 몇 % 위인지)
     bl = 든 매수 목록 — c 기관 시총대비 · a 기관 금액 · f 외국인 금액 150위(없으면 빈 글자). 후보 B의 조건
     tvu = 오른 종목 중 거래대금 상위 100, tv · nb = 거래대금 · 순매수 150위(12-24 판정까지의 후보 B, 지금은 참고)
+    br = 매수 목록 셋의 상위 50 안 순위 {d 날짜, c, a, f}, tvr = tvu 안 순위(1~100) — 든 종목에만 있다. 화면 '많이 산 종목'
     cl = 소분류 신고가 군집(09-19 회원 영상 — 후보 A의 OR 조건)
     sv = 원저자 '일관성' 시트 매도 규칙 옆에 보여줄 사실(sell_facts — KIS 일봉·주봉, 판정 없음). 10-03 추가
     후보 판정(빈집·후보A·후보B)은 화면이 수급 위치·칸(flow_gauge)과 합쳐 계산한다(config.js flowIsEmpty·taerinEval).
@@ -501,6 +502,20 @@ def buy_lists(rows: list) -> dict:
     return {k: sorted(m, key=lambda c: (m[c], c))[:RANK_TOP] for k, m in score.items()}
 
 
+def list_ranks(lists: dict) -> dict:
+    """{종목코드: {'d': 목록 날짜, 'c'·'a'·'f': 그 목록에서 몇 위}} — 가장 최근 날의 매수 목록 셋에서 상위 LIST_TOP 안만.
+
+    원본은 목록 셋을 50종목씩 나란히 두고 하나씩 수급 차트를 연다 → 화면 taerin-picks.js '많이 산 종목'이 이 차례로 보여 준다.
+    """
+    if not lists:
+        return {}
+    d, out = max(lists), {}
+    for k, codes in lists[d].items():
+        for i, c in enumerate(codes[:LIST_TOP], 1):
+            out.setdefault(c, {'d': d})[k] = i
+    return out
+
+
 def buy_lists_by_day(rows: list, target: str) -> dict:
     """{날짜: buy_lists} — 매수대금이 대부분 종목에 있는 최근 LIST_DAYS거래일(판정일까지).
 
@@ -637,13 +652,15 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     nb_top = {c for c, v in sorted(nb_val.items(), key=lambda kv: -kv[1])[:RANK_TOP] if v > 0}
     nh_today = {r['stock_code'] for r in today if r.get('hgpr_cls') == '신고가'}
     # 원본 09-19 회원 영상: "아침마다 거래대금이 상위이면서 주가가 플러스인 것들 리스트를 본다"
-    tv_up = {r['stock_code'] for r in sorted((r for r in today if r['trading_value'] and (r.get('price_change_rate') or 0) > 0),
-                                             key=lambda r: -r['trading_value'])[:TV_UP_TOP]}
+    tv_up = {r['stock_code']: i for i, r in enumerate(sorted(
+        (r for r in today if r['trading_value'] and (r.get('price_change_rate') or 0) > 0),
+        key=lambda r: -r['trading_value'])[:TV_UP_TOP], 1)}
     # 후보 B — "그날 150등 안에서 기관이나 외국인이 많이 산 것"
     in_list = defaultdict(str)
     for k, codes in (lists[max(lists)] if lists else {}).items():
         for c in codes:
             in_list[c] += k
+    in_top = list_ranks(lists)
     clusters = nh_clusters(rows, ind_of, target)
     cons = cons_up_codes(sb, target)
     # 원본 1400종목 파일이 보는 범위 — 화면 config.js taerinEval이 이 밖의 종목을 후보에서 뺀다
@@ -671,6 +688,10 @@ def run(dry: bool = False, rs: bool = True) -> dict:
                        'bl': in_list.get(code, ''), 'tv': code in tv_top, 'nb': code in nb_top, 'tvu': code in tv_up,
                        'cl': ind_of.get(code) in clusters,
                        'cons': code in cons, 'nh': code in nh_today, 'u14': code in uni}
+        if code in in_top:
+            flags[code]['br'] = in_top[code]   # 매수 목록 셋의 상위 50 안 순위 — 화면 '많이 산 종목'
+        if code in tv_up:
+            flags[code]['tvr'] = tv_up[code]   # 오른 종목 중 거래대금 순위(상위 100)
         if code in sv_map:
             flags[code]['sv'] = sv_map[code]   # 매도 규칙 옆 사실(sell_facts) — 내 종목 현황 '매매 규칙'
     info = {'target': target, 'leads': [board[c]['name'] for c in leads], 'flags': len(flags),

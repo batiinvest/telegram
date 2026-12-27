@@ -152,3 +152,15 @@ def test_cons_up_is_operating_profit_only(monkeypatch):
         {'stock_code': '1', 'op_profit_change_pct': 3}, {'stock_code': '2', 'op_profit_change_pct': None},
         {'stock_code': '3', 'op_profit_change_pct': -1}])
     assert cl.cons_up_codes(Q(), '2026-12-24') == {'1'}
+
+
+def test_list_ranks_top50_of_newest_day():
+    """'많이 산 종목' 화면의 차례 = 가장 최근 날 매수 목록 셋의 1~50위. 51위부터는 넣지 않는다."""
+    codes = [f'{i:06d}' for i in range(1, 151)]
+    lists = {'2026-12-23': {'c': codes[::-1], 'a': [], 'f': []},
+             '2026-12-24': {'c': codes, 'a': codes[1:], 'f': ['000200']}}
+    r = cl.list_ranks(lists)
+    assert r['000001'] == {'d': '2026-12-24', 'c': 1}
+    assert r['000050'] == {'d': '2026-12-24', 'c': 50, 'a': 49}
+    assert r['000051'] == {'d': '2026-12-24', 'a': 50} and '000052' not in r
+    assert r['000200'] == {'d': '2026-12-24', 'f': 1} and cl.list_ranks({}) == {}
