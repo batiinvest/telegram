@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 log = logging.getLogger(__name__)
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'close_1y.json.gz')
-NEED = 250        # 상대강도가 보는 가장 긴 기간(거래일)
-KEEP = 270        # 남기는 거래일 — stock_momentum이 252거래일 창을 최근 10일 동안 하루씩 밀며 본다(261일)
+NEED = 300        # 이만큼은 채운다 — 상대강도 250일, 정배열은 260일선이 며칠째 이어졌는지까지(거래일)
+KEEP = 320        # 남기는 거래일 — 정배열(stock_tables)이 이어진 날을 61일까지 센다
 FULL_CALL = 100   # KIS 일봉 한 번에 주는 최대 개수
 
 

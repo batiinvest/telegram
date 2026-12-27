@@ -8,6 +8,7 @@
     상장일 수익률이 무한대가 되어 저절로 빠진다. 멈춰 있던 날(종가 없음)은 그날 수익률만 뺀다.
 [검산] 원본 자료 엑셀 셋(2026-09-28)을 넣으면 원본 코드의 표 600칸과 모두 같다.
 [자료] 종가 = data/close_1y.json.gz(close_history — 수정 종가), 판정일은 그날 공식 종가로 바꿔 넣는다.
+[함께 담는 것] 같은 매수 목록 셋에서 고르는 다른 표 넷(눌림 뒤 반등 · 정배열 · 한 주 변동 폭 · 짝 종목 괴리)은 stock_tables가 셈하고 같은 줄에 저장한다.
 [돌리는 때] collect_leading.run 안에서 — 저녁 18:50 · 다음 날 아침(매수 목록이 새로 들어온 뒤). 같은 날짜는 덮어쓴다.
 """
 from collections import Counter
@@ -58,14 +59,17 @@ def rank(closes: dict, days: list, last: int = LAST_DAYS) -> tuple:
     return out_days, table, last_scores
 
 
-def compute(lists: dict, hist, price_now: dict, kospi_days, target: str) -> dict | None:
-    """lists {'c'·'a'·'f': [코드 …]} 하루치 · hist CloseHistory · kospi_days 거래일('YYYYMMDD')"""
+def compute(lists: dict, hist, price_now: dict, kospi_days, target: str, rs: dict | None = None, vol: dict | None = None) -> dict | None:
+    """lists {'c'·'a'·'f': [코드 …]} 하루치 · hist CloseHistory · kospi_days 거래일('YYYYMMDD')
+    rs {코드: 상대강도 0~100} · vol {코드: 한 주 변동 폭 %} — 같은 목록 안의 다른 표(stock_tables)에 쓴다"""
+    from stock_tables import compute as tables
+
     t = target.replace('-', '')
     start = Counter(min(v) for c in hist.codes() if (v := hist.get(c))).most_common(1)
     if not start:
         return None
     days = sorted(d for d in kospi_days if start[0][0] <= d <= t)       # 종가를 들고 있는 날부터만
-    top, score, asof = {}, {}, []
+    top, score, asof, px = {}, {}, [], {}
     for k, codes in lists.items():
         closes = {}
         for c in codes:
@@ -73,10 +77,12 @@ def compute(lists: dict, hist, price_now: dict, kospi_days, target: str) -> dict
             if v and price_now.get(c):
                 v[t] = price_now[c]
             closes[c] = v
+        px[k] = closes
         asof, top[k], score[k] = rank(closes, days)
     if not asof or asof[-1] != t:
         return None
-    return {'date': target, 'days': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in asof], 'top': top, 'score': score}
+    return {'date': target, 'days': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in asof], 'top': top, 'score': score,
+            'span': len(days), **tables(lists, px, days, rs or {}, vol or {})}
 
 
 def save(sb, payload: dict, list_date: str):
@@ -88,17 +94,19 @@ def save(sb, payload: dict, list_date: str):
     prune_snapshot(sb, TABLE, KIND, (date.fromisoformat(p['date']) - timedelta(days=KEEP_DAYS)).isoformat())
 
 
-def run(sb, lists: dict, hist, price_now: dict, kospi_days, target: str, dry: bool = False) -> dict | None:
+def run(sb, lists: dict, hist, price_now: dict, kospi_days, target: str, dry: bool = False, rs: dict | None = None,
+        vol: dict | None = None) -> dict | None:
     """lists = collect_leading.buy_lists_by_day({날짜: 목록 셋}) — 가장 최근 날 것만 쓴다."""
     if not lists:
         return None
     d = max(lists)
-    p = compute(lists[d], hist, price_now, kospi_days, target)
+    p = compute(lists[d], hist, price_now, kospi_days, target, rs, vol)
     if not p:
         log.warning(f'[꾸준히 오른 종목] {target} 종가 이력이 모자라 건너뜁니다')
         return None
     if not dry:
         save(sb, p, d)
     log.info(f"[꾸준히 오른 종목] {'dry-run ' if dry else ''}{target} · 목록 {d} · {len(p['days'])}일 · "
-             + ' / '.join(f"{k} {len(v[-1])}종목" for k, v in p['top'].items()))
+             + ' / '.join(f"{k} 꾸준히 {len(p['top'][k][-1])} · 눌림 {len(p['pull'][k])} · 정배열 {sum(1 for r in p['align'][k] if r[1])}"
+                          f" · 변동 {len(p['vol'][k])} · 짝 {len(p['pair'][k])}" for k in p['top']))
     return {**p, 'list_date': d}

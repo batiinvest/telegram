@@ -93,3 +93,57 @@ def test_kosdaq_corr_window():
     assert d == days[29:] and all(math.isclose(x, 1, abs_tol=1e-9) for x in c)
     ret[days[-1]] = [None] * 3 + ret[days[-1]][3:]              # 빈 업종이 셋이면 셈하지 않는다
     assert kc.corr_series(ret)[1][-1] is None
+
+
+# ── 눌림 뒤 반등 · 정배열 · 한 주 변동 폭 · 짝 종목 괴리 (stock_tables) ──────────────
+import stock_tables as st
+
+
+def test_week_range_is_this_week_only_and_own_close():
+    row = lambda c, d, p, h, l: dict(stock_code=c, base_date=d, price=p, high_price=h, low_price=l)
+    rows = [row('A', '2026-12-18', 100, 900, 10),                                    # 지난주
+            row('A', '2026-12-21', 100, 110, 95), row('A', '2026-12-23', 104, 120, 100), row('A', '2026-12-24', 100, 105, 98),
+            row('B', '2026-12-24', 50, None, None),                                  # 거래 정지
+            row('S', '2026-12-22', 1000, 1100, 900), row('S', '2026-12-24', 200, 210, 190)]    # 5대 1 분할
+    adj = {'S': {'20261222': 200.0, '20261224': 200.0}}
+    v = st.week_range(rows, '2026-12-24', adj.get)
+    assert v == {'A': 25.0, 'S': 20.0}                                               # (120 − 95) ÷ 100 · (220 − 180) ÷ 200
+    assert st.top_range(['A', 'S', 'B'], v) == [['A', 25.0], ['S', 20.0]]
+
+
+def test_alignment_counts_days_in_a_row():
+    days = _days(300)
+    up = {d: 1000.0 * 1.004 ** i for i, d in enumerate(days)}
+    dip = {**up, days[-3]: up[days[-3]] * .8}                                        # 사흘 전 하루만 20일선 아래
+    px = st.frame({'up': up, 'dip': dip, 'down': {d: 1000.0 * .996 ** i for i, d in enumerate(days)},
+                   'new': {d: up[d] for d in days[60:]}}, days)
+    got = {r[0]: r[1:3] for r in st.alignment(px)}
+    assert got['up'] == [41, 41] and got['dip'][0] == 2 and got['dip'][1] == 41      # 260일선은 41일 전부터 있다
+    assert 'down' not in got and 'new' not in got                                    # 260거래일이 안 된 종목은 재지 못한다
+    assert [r[0] for r in st.alignment(px)] == ['up', 'dip']
+
+
+def test_pullback_gate_and_volatility_cut():
+    days = _days(120)
+    base = _walk(days, 5, 0.002)
+    px = st.frame({f'{i:02d}': _walk(days, i, 0.002) for i in range(40)} | {'short': {d: base[d] for d in days[60:]}}, days)
+    rs = {c: 60 + i for i, c in enumerate(px.columns)}
+    vol = {c: float(i) for i, c in enumerate(px.columns)}
+    got = [r[0] for r in st.pullback(px, rs, vol)]
+    assert got and all(rs[c] >= 65 for c in got) and 'short' not in got              # 65 미만 · 종가 65개 미만은 빠진다
+    assert not {'39', '38'} & set(got)                                               # 한 주 변동 폭 상위 5%는 뺀다
+    assert st.pullback(px, {}, vol) == []
+
+
+def test_pairs_need_close_twins_and_a_wide_gap():
+    days = _days(257)
+    a = _walk(days, 1, 0)
+    twin = {d: p * 3 * (1 + .001 * (i % 3)) for i, (d, p) in enumerate(a.items())}
+    twin[days[-1]] *= 1.05                                                           # 마지막 날 짝만 5% 뛰었다
+    px = st.frame({'a': a, 'twin': twin, 'far': _walk(days, 9, 0)}, days)
+    got = {r[0]: r for r in st.pairs(px)}
+    assert set(got) == {'a', 'twin'} and got['a'][1] == 'twin' and got['a'][3] < -2 and got['twin'][3] > 2
+
+
+def test_close_history_covers_the_longest_average():
+    assert close_history.KEEP > close_history.NEED > max(st.MAS)

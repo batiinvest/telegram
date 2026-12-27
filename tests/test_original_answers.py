@@ -153,3 +153,24 @@ def test_kosdaq_corr_formula_is_the_original(mk):
     got = dict(zip(*kc.corr_series(ret)))
     both = [d for d in q['corr'] if d in got]
     assert len(both) == 1169 and max(abs(got[d] - q['corr'][d]) for d in both) < 1e-5
+
+
+# ── 눌림 뒤 반등 · 정배열 · 짝 종목 괴리 (정답지 = 같은 폴더의 stock_tables.json.gz) ─────────────
+ST = os.path.join(os.path.dirname(HERE), 'stock_tables.json.gz')
+
+
+@pytest.mark.skipif(not os.path.exists(ST), reason='종목 표 정답지가 이 컴퓨터에 없음')
+def test_stock_tables_are_the_original():
+    """원본 자료 엑셀 셋(2026-09-28)에 원본 코드를 돌린 결과와 종목 · 차례 · 값이 모두 같다 — 상장 전 0까지 그대로 넣었을 때."""
+    import pandas as pd
+    import stock_tables as st
+    with gzip.open(ST, 'rt', encoding='utf-8') as f:
+        ans = json.load(f)
+    for k, v in ans.items():
+        px = pd.DataFrame(v['px'], index=v['days'])
+        got = st.pullback(px, v['rs'], v['vol'])
+        assert [r[0] for r in got] == [r[0] for r in v['pull']] and len(got) == 30, k
+        assert max(abs(g[1] - a[1]) for g, a in zip(got, v['pull'])) <= .0051
+        assert st.pairs(px) == v['pair'], k
+        al = {r[0]: r[1:] for r in st.alignment(px)}
+        assert al.keys() == v['align'].keys() and all(al[c][:2] == a[:2] and abs(al[c][2] - a[2]) <= .0051 for c, a in v['align'].items()), k

@@ -78,7 +78,7 @@ RS_WINS = (60, 120, 250)   # 상대강도 평균 기간(거래일) · RS_MIN = �
 RS_MIN = 63
 RS_SCALE = 12
 MOM_DAYS = 126       # 업종 모멘텀 기간(거래일) — 원저자 업종 ETF 코드 값
-KOSPI_BACK = 400     # 코스피를 거슬러 받는 달력일 — 250거래일보다 넉넉하게
+KOSPI_BACK = 490     # 코스피를 거슬러 받는 달력일 — close_history가 들고 있는 320거래일보다 넉넉하게
 WICS_BACK = 230      # 업종 지수를 거슬러 읽는 달력일 — 126거래일(긴 연휴 포함)보다 넉넉하게
 
 
@@ -698,10 +698,12 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
         rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi, hist)
         if not dry:
             close_history.save(hist)
-    # 매수 목록 셋 안에서 꾸준히 오른 차례(원본 'Momentum (risk-adjusted)' 표) — 아침에 매수 목록이 바뀌면 다시 매긴다
+    # 매수 목록 셋 안에서 고르는 표 다섯(원본 종목 코드 — 꾸준히 오른 · 눌림 뒤 반등 · 정배열 · 한 주 변동 · 짝 괴리) — 아침에 매수 목록이 바뀌면 다시 매긴다
     try:
         import stock_momentum
-        stock_momentum.run(sb, lists, hist, price_now, kospi, target, dry)
+        import stock_tables
+        stock_momentum.run(sb, lists, hist, price_now, kospi, target, dry, {c: v[0] for c, v in rs_map.items()},
+                           stock_tables.week_range(rows, target, hist.get))
     except Exception as e:
         log.warning(f'[주도업종] 꾸준히 오른 종목을 매기지 못했습니다: {e}')
     del hist
