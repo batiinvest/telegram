@@ -13,7 +13,8 @@ collect_cta.py — CTA(추세추종 펀드) 포지션 추정 점수 V3 → marke
 [검산] QQQ 수정 종가로 2026-11-20 = −78.69886 — 원본에 적힌 기준값과 같다(배당을 빼지 않은 종가면 −79.02). tests/test_cta.py
 [자료] 원본이 넣으라고 한 두 엑셀과 같은 종목 · 같은 종류의 종가
   · 국장 = 국내 월 리밸런싱의 코스피 + 업종 ETF 26개(collect_kr_monthly.fetch_prices — 분배금 반영 전, 2015-12-30부터)
-  · 미장 = 52주 전략의 SPY · QQQ + 업종 ETF 57개(collect_us_52w.fetch_prices — 수정 종가, 2018-12-07부터).
+  · 미장 = 원본 그래프 파일(「미장 CTA V3 전체 종목 그래프」 2026-12-22)의 57개, 차례도 그대로(US_ETFS).
+    수정 종가, 2018-12-07부터(collect_us_monthly.fetch_prices). 12-27까지는 52주 전략의 59개를 써서 목록이 달랐다.
     분할 단위가 섞였거나 하루 50% 넘게 튄 ETF는 52주 전략과 같은 검사로 뺀다(남겨 두면 채널이 500일 동안 틀어진다).
 [저장] 시장마다 하루 한 줄. payload.items = 표(지금 · 1 · 5 · 21거래일 전 점수), payload.series[k] = 그래프(최근 6년 종가 p · 점수 s, payload.dates와 같은 길이).
   한 줄이 1MB 안팎이라 화면은 payload->series->k 로 고른 종목 것만 받는다. 지난 줄은 5일만 남긴다.
@@ -43,6 +44,18 @@ FAST_MA, SLOW_MA, VOL_DAYS, CROSS_SCALE, CROSS_WEIGHT = 20, 120, 63, 0.28, 0.25
 CHANNELS = ((20, 0.25), (60, 0.20), (125, 0.15), (250, 0.10), (500, 0.05))
 MIN_WEIGHT = 0.70
 LAGS = (1, 5, 21)              # 표에 함께 보이는 지난 점수(거래일)
+# 미장 목록 — 원본 차례. 이름은 우리가 붙인 짧은 설명(화면 js/us-monthly.js KMU_NAME과 같게)
+US_ETFS = {
+    'SPY': 'S&P500', 'SOXX': '반도체', 'IGV': '소프트웨어', 'XME': '금속 · 광업', 'FDN': '인터넷', 'GDX': '금광', 'IYZ': '통신',
+    'FINX': '핀테크', 'KCE': '증권 · 자산운용', 'XLE': '에너지', 'KIE': '보험', 'XLI': '산업재', 'IHI': '의료기기', 'IHF': '헬스케어 서비스',
+    'IYT': '운송', 'ITA': '항공우주 · 방산', 'XLB': '소재', 'BOAT': '해운', 'PICK': '광업(세계)', 'PPH': '제약', 'PPA': '항공우주 · 방산',
+    'OIH': '석유 서비스', 'PEJ': '레저 · 엔터', 'PHO': '물', 'XHB': '주택건설', 'IYR': '부동산', 'PBJ': '음식료', 'XLP': '필수소비재',
+    'CARZ': '자동차', 'QQQ': '나스닥100', 'KRE': '지역은행', 'KBWB': '은행', 'IYF': '금융', 'IBB': '바이오', 'IYW': '기술', 'SIL': '은광',
+    'FCG': '천연가스', 'XOP': '석유 · 가스 탐사', 'MLPX': '미드스트림', 'XLU': '유틸리티', 'URA': '우라늄', 'GRID': '전력망', 'TAN': '태양광',
+    'COPX': '구리 광업', 'SLX': '철강', 'REMX': '희토류', 'MOO': '농업', 'WOOD': '목재', 'AIRR': '산업 리쇼어링', 'XBI': '바이오(동일가중)',
+    'SKYY': '클라우드', 'LIT': '리튬 · 배터리', 'XLV': '헬스케어', 'XLY': '임의소비재', 'XLC': '커뮤니케이션', 'IWM': '미국 소형주',
+    'RSP': 'S&P500 동일가중',
+}
 
 
 def score(px):
@@ -96,14 +109,14 @@ def _fetch_kr():
 
 def _fetch_us():
     import collect_us_52w as us
+    import collect_us_monthly as um
 
-    px, _, blocked = us.repair_declared_splits(us.fetch_prices())
+    px, _, blocked = us.repair_declared_splits(um.fetch_prices(tickers=US_ETFS).dropna(how='all'))
     blocked = us.audit_all_etf_prices(px, blocked)
-    if {us.BENCH, us.REGIME_BENCH} & set(blocked) or len(blocked) > len(us.ALL_TICKERS) * 0.2:
+    blocked.update({t: '시세 없음' for t in US_ETFS if t not in px.columns})
+    if {'SPY', 'QQQ'} & set(blocked) or len(blocked) > len(US_ETFS) * 0.2:
         raise RuntimeError(f'미국 ETF 시세 이상 — {blocked}')
-    names = {us.BENCH: (us.BENCH, us.ETFS[us.BENCH]), us.REGIME_BENCH: (us.REGIME_BENCH, 'Nasdaq 100')}
-    names |= {t: (t, n) for t, n in us.ETFS.items() if t != us.BENCH}
-    return px, {t: v for t, v in names.items() if t not in blocked}, blocked
+    return px, {t: (t, n) for t, n in US_ETFS.items() if t not in blocked}, blocked
 
 
 MARKETS = {'kr': ('국장', _fetch_kr), 'us': ('미장', _fetch_us)}

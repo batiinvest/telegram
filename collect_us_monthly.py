@@ -109,12 +109,13 @@ def _num(v, nd=4):
     return None if math.isnan(v) or math.isinf(v) else round(v, nd)
 
 
-def fetch_prices(start=DATA_START, now_utc=None):
-    """야후 수정 종가(분할 · 배당 반영) 52개 + 순위용 3개 → DataFrame(날짜 × 티커). 미국 장중이면 오늘 봉은 버린다."""
+def fetch_prices(start=DATA_START, now_utc=None, tickers=None):
+    """야후 수정 종가(분할 · 배당 반영) 52개 + 순위용 3개 → DataFrame(날짜 × 티커). 미국 장중이면 오늘 봉은 버린다.
+    tickers = 다른 목록으로 받을 때(collect_cta 미장)."""
     import pandas as pd
     import yfinance as yf
 
-    want = ETFS + RANK_EXTRA
+    want = list(tickers or ETFS + RANK_EXTRA)
     raw = yf.download(want, start=start, auto_adjust=True, actions=False, progress=False, threads=False, group_by='column')
     if raw is None or raw.empty:
         raise RuntimeError('야후 일봉을 받지 못했습니다')

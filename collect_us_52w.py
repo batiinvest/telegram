@@ -154,7 +154,7 @@ def fetch_prices(now_utc=None):
     ny = (now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/New_York'))
     if len(prices) and prices.index[-1].date() == ny.date() and (ny.hour, ny.minute) < NY_CLOSE:
         prices = prices.iloc[:-1]
-    return us_gap.fill(prices, label='미국52주 시세')     # 야후가 하루를 통째로 빠뜨린 날(2026-12-22) — CTA 미장도 이 함수를 쓴다
+    return us_gap.fill(prices, label='미국52주 시세')     # 야후가 하루를 통째로 빠뜨린 날(2026-12-22)
 
 
 def repair_declared_splits(raw_prices):

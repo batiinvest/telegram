@@ -103,27 +103,30 @@ def test_graph_shows_six_years():
 
 @pytest.fixture
 def us(monkeypatch):
-    import collect_us_52w as w
+    import collect_us_monthly as um
 
-    px = pd.DataFrame({t: _series(QQQ) for t in w.ALL_TICKERS})
-    monkeypatch.setattr(w, 'fetch_prices', lambda: px)
-    return w, px
+    px = pd.DataFrame({t: _series(QQQ) for t in cta.US_ETFS})
+
+    def fetch(tickers):
+        assert list(tickers) == list(cta.US_ETFS)
+        return px
+    monkeypatch.setattr(um, 'fetch_prices', fetch)
+    return px
 
 
 def test_us_drops_broken_etf(us):
-    w, px = us
+    px = us
     px.loc[px.index[400]:, 'TAN'] *= 3                         # 분할 단위가 섞임
-    px['SEA'] = float('nan')                                   # 야후가 못 준 종목
+    px['XME'] = float('nan')                                   # 야후가 못 준 종목
     p = cta.run('us', dry=True)['payload']
     names = [x['t'] for x in p['items']]
-    assert names[:2] == ['SPY', 'QQQ'] and len(names) == len(w.ALL_TICKERS) - 2
-    assert set(p['skipped']) == {'TAN', 'SEA'}
+    assert names[:3] == ['SPY', 'SOXX', 'IGV'] and names[-1] == 'RSP' and len(names) == 57 - 2      # 원본 차례
+    assert set(p['skipped']) == {'TAN', 'XME'}
     assert all(k[0].isalpha() for k in p['series'])
 
 
 def test_us_stops_without_benchmark(us):
-    _, px = us
-    px['SPY'] = float('nan')
+    us['SPY'] = float('nan')
     with pytest.raises(RuntimeError):
         cta.run('us', dry=True)
 

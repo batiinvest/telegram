@@ -301,7 +301,7 @@ def run_scheduler():
     schedule.every().day.at("08:45").do(_threaded(job_us_inverse))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
     schedule.every().day.at("17:00").do(_threaded(job_cta_kr))  # CTA(추세추종) 포지션 추정 점수 — 국장 코스피 · 업종 ETF 26(약 20초), 장 마감 뒤
     schedule.every().day.at("20:55").do(_threaded(job_cta_kr))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
-    schedule.every().day.at("07:25").do(_threaded(job_cta_us))  # 〃 미장 SPY · QQQ · 업종 ETF 57(약 20초) — 미국 마감 뒤
+    schedule.every().day.at("07:25").do(_threaded(job_cta_us))  # 〃 미장 원본 목록 57개(약 20초) — 미국 마감 뒤
     schedule.every().day.at("08:35").do(_threaded(job_cta_us))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
     schedule.every().day.at("07:50").do(_threaded(job_us_flow))  # 미국 종목 '가격의 압력' 오실레이터 — S&P500 + 나스닥100(약 1분 30초), 미국 마감 뒤
     schedule.every().day.at("09:20").do(_threaded(job_us_flow))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀). ⚠ 야후 묶음 받기는 겹치면 섞이니 다른 미국 잡과 시각을 띄운다
