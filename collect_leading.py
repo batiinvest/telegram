@@ -3,7 +3,7 @@
 원본: 2026-09-19 영상 「1년간 미장에서 52주 신고가 전략, 다음을 위해 전략 업그레이드」 1:30~7:00
   ① 주도 업종 = [6개월 수익률 ÷ 하방 표준편차 순위] ∩ [장 마감 후 기관·외국인 수급을 쪼개 보아 꾸준히 매수가
      들어오는 섹터] — '매수'는 2024-10 영상 방식("이때 매수만 본다": 사모·투신·연금·외국인 매수 순위)
-     (여기에 업종 상대강도 70을 하나 더 본다 — 원본의 두 조건에는 없는 것, 아래 구현 참고)
+     '두 가지의 교집합을 주도 업종'이라고 했다 — 업종 상대강도는 조건이 아니다(아래 구현 참고)
      (11일선·20일선·10주선 위 여부도 같이 본다)
   ② 그 안에서 수급 오실레이터 빈집
   ③ 확률 높이기 — 거래대금 상위 · 컨센 상향 · 250일 신고가 중 하나
@@ -25,9 +25,10 @@
     ⚠ 12-24 판정까지는 같은 원저자의 옛 판(52거래일 하나)을 썼다 — 원본 10-28 · 12-23 목록과 견주니 새 판만
     종목 수 · 순서까지 같았다. 그 앞 행은 IBD 방식(rsm이 없다).
   - 후보 B의 150위 = 위 매수 목록 셋의 150위(원본 상대강도 파일이 담는 150종목). 순매수 순위가 아니다.
-  - 업종 상대강도 70(12-26, 사용자 결정) = 종목이 아닌 업종 지수로 잰 맨스필드 126거래일. 원본의 주도 업종
-    조건은 앞의 둘뿐이다 — 이 조건은 원본에 없다. 잴 수 없으면 그 업종은 앞의 둘만으로 정하고 경고를 남긴다.
-  ⚠ 주도 업종 기준(모멘텀 · 매수 각 상위 10)도 원본에 수치가 없어 정한 값이다.
+  - 업종 상대강도 70은 조건이 아니다(12-27 사용자 "원본만 동일해야" → 12-26에 넣었던 것을 뺐다). 원본 업종 코드는
+    상대강도 70 이상을 모멘텀과 따로 된 목록으로 보여 줄 뿐이고, 원저자가 반도체 · 데이터센터를 주도 업종이라고
+    말한 2026-09-18에 원본 자료로 잰 값은 KODEX 반도체 52 · AI전력핵심설비 40이다.
+  ⚠ 주도 업종 기준(모멘텀 · 매수 각 상위 10)은 원본에 수치가 없어 정한 값이다.
 
 출력
   - leading_sectors: 판정일별 중분류 28개 보드
@@ -75,8 +76,7 @@ RS_WORKERS = 8
 RS_WINS = (60, 120, 250)   # 상대강도 평균 기간(거래일) · RS_MIN = 최소 거래일 · RS_SCALE = 0~100 눈금의 기울기 — 원저자 코드 값
 RS_MIN = 63
 RS_SCALE = 12
-SEC_RS_DAYS = 126    # 업종 모멘텀 · 상대강도 기간(거래일) — 원저자 업종 ETF 코드 값
-SEC_RS_MIN = 70      # 주도 업종이 되는 업종 상대강도 — 화면 sector-lead.js _SL_RS·financials.js _FIN_LEAD_RS와 같게
+MOM_DAYS = 126       # 업종 모멘텀 기간(거래일) — 원저자 업종 ETF 코드 값
 KOSPI_BACK = 400     # 코스피를 거슬러 받는 달력일 — 250거래일보다 넉넉하게
 WICS_BACK = 230      # 업종 지수를 거슬러 읽는 달력일 — 126거래일(긴 연휴 포함)보다 넉넉하게
 
@@ -137,9 +137,9 @@ def sector_momentum(series: dict) -> dict:
     """최근 126거래일 Sortino 순위 + 이평선 위 여부 → {code: {...}}. 지수가 101일이 안 되면 뺀다(원본과 같게)."""
     out = {}
     for code, (name, pts) in series.items():
-        pts = pts[-SEC_RS_DAYS:]
+        pts = pts[-MOM_DAYS:]
         closes = [v for _, v in pts]
-        if len(closes) < SEC_RS_DAYS * 0.8:
+        if len(closes) < MOM_DAYS * 0.8:
             continue
         down = [b / a - 1 for a, b in zip(closes, closes[1:]) if b < a]
         last = closes[-1]
@@ -164,23 +164,6 @@ def sector_momentum(series: dict) -> dict:
     return out
 
 
-def _mansfield(rel: list, days: int) -> tuple:
-    """코스피로 나눈 값(최근 → 과거)의 맨스필드 상대강도 → (0~100 눈금, 눈금 전 %)"""
-    win = rel[:days]
-    raw = (win[0] / (sum(win) / days) - 1) * 100
-    return round(100 / (1 + math.exp(-raw / RS_SCALE)), 2), round(raw, 2)
-
-
-def sector_rs(points: dict, kospi: dict) -> float | None:
-    """업종 상대강도 0~100. points = {iso: 지수}, kospi = {YYYYMMDD: 종가}. 함께 있는 날이 126일이 안 되면 None.
-
-    당일 지수는 저녁 늦게 올라와서 보통 판정일 바로 앞 거래일까지의 값이다(모멘텀 순위와 같은 날).
-    """
-    rel = [v / kospi[d.replace('-', '')] for d, v in sorted(points.items(), reverse=True)
-           if v and kospi.get(d.replace('-', ''))]
-    return _mansfield(rel, SEC_RS_DAYS)[0] if len(rel) >= SEC_RS_DAYS else None
-
-
 def join_series(sb, series: dict, target: str) -> dict:
     """방금 받은 6개월 지수를 쌓아 둔 지수(wics_index_daily)에 덮어 이어 붙인다 → {중분류: (이름, [(iso, 지수)…])}
 
@@ -199,19 +182,9 @@ def join_series(sb, series: dict, target: str) -> dict:
             for c, (name, pts) in series.items()}
 
 
-def sector_rs_all(series: dict, kospi: dict) -> dict:
-    """{중분류: 상대강도} — series는 join_series가 이어 붙인 것"""
-    out = {c: sector_rs(dict(pts), kospi) for c, (_, pts) in series.items()}
-    miss = [series[c][0] for c, v in out.items() if v is None]
-    if miss:
-        log.warning(f"[주도업종] 상대강도를 못 잰 업종 {len(miss)}개 — 모멘텀·매수 조건만 봅니다: {' · '.join(miss)}")
-    return out
-
-
-def is_leading(mom_rank, buy_rank, rs) -> bool:
-    """주도 업종 = 모멘텀 상위 10 ∩ 매수 상위 10 ∩ 상대강도 70 이상(못 쟀으면 앞의 둘만)"""
-    return bool(mom_rank and mom_rank <= LEAD_MOM_TOP and buy_rank and buy_rank <= LEAD_BUY_TOP
-                and (rs is None or rs >= SEC_RS_MIN))
+def is_leading(mom_rank, buy_rank) -> bool:
+    """주도 업종 = 모멘텀 상위 10 ∩ 매수 상위 10. 원저자가 말한 두 가지뿐이다 — 다른 조건을 더하지 말 것"""
+    return bool(mom_rank and mom_rank <= LEAD_MOM_TOP and buy_rank and buy_rank <= LEAD_BUY_TOP)
 
 
 def _load_window(companies: list, since: str) -> list:
@@ -493,15 +466,6 @@ def _has_board_ext(sb) -> bool:
         return False
 
 
-def _has_rs(sb) -> bool:
-    """sql/leading_sectors_rs.sql 실행 여부 — 없으면 상대강도 값만 빼고 기록한다(판정에는 이미 들어 있다)."""
-    try:
-        sb.table('leading_sectors').select('rs').limit(1).execute()
-        return True
-    except Exception:
-        return False
-
-
 def _has_schema(sb) -> bool:
     try:
         sb.table('market_data').select('lead_flags').limit(1).execute()
@@ -650,26 +614,18 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     lists = buy_lists_by_day(rows, target)
     buys = buy_ranks(lists, mid_of)
     kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)
-    sec_rs = sector_rs_all(series, kospi)
 
     board = {}
     for code, m in mom.items():
         f = flows.get(code, {})
         br, bs = buys.get(code, (None, None))
-        srs = sec_rs.get(code)
-        board[code] = dict(m, **f, **interest.get(code, {}), buy_rank=br, buy_score=bs, rs=srs,
-                           leading=is_leading(m['mom_rank'], br, srs))
+        board[code] = dict(m, **f, **interest.get(code, {}), buy_rank=br, buy_score=bs,
+                           leading=is_leading(m['mom_rank'], br))
     leads = [c for c in board if board[c]['leading']]
-    weak = [c for c in board if not board[c]['leading']
-            and is_leading(board[c]['mom_rank'], board[c]['buy_rank'], None)]
-    if weak:
-        log.info(f"[주도업종] 모멘텀·매수 상위지만 상대강도 {SEC_RS_MIN} 미만이라 빠진 업종: "
-                 + ' · '.join(f"{board[c]['name']}({board[c]['rs']:.0f})" for c in weak))
     _count_stages(sb, board, mid_of, target)
     log.info(f"[주도업종] 매수·순매수 {flow_days[0] if flow_days else '-'}~{flow_days[-1] if flow_days else '-'}"
              f"({len(flow_days)}일) · 주도 업종 {len(leads)}/{len(board)}: "
-             + ' · '.join(f"{board[c]['name']}(모멘텀 {board[c]['mom_rank']}위·매수 {board[c]['buy_rank']}위"
-                          + (f"·상대강도 {board[c]['rs']:.0f})" if board[c]['rs'] is not None else ')')
+             + ' · '.join(f"{board[c]['name']}(모멘텀 {board[c]['mom_rank']}위·매수 {board[c]['buy_rank']}위)"
                           for c in sorted(leads, key=lambda c: board[c]['mom_rank'])))
 
     # ③ 종목 조건 — 판정일 행 기준
@@ -734,7 +690,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     from collect_flow_empty import _patch_rows
     written = _patch_rows(sb, [{'stock_code': c, 'base_date': target, 'lead_flags': f} for c, f in flags.items()],
                           '주도업종')
-    ext, has_rs = _has_board_ext(sb), _has_rs(sb)
+    ext = _has_board_ext(sb)
     iv = lambda v: None if v is None else int(round(v))
     sb.table('leading_sectors').delete().eq('base_date', target).execute()
     sb.table('leading_sectors').insert([{
@@ -753,7 +709,6 @@ def run(dry: bool = False, rs: bool = True) -> dict:
             'tv_now': iv(b.get('tv_now')), 'tv_avg5': iv(b.get('tv_avg5')), 'tv_avg20': iv(b.get('tv_avg20')),
             'buy3_now': iv(b.get('buy3_now')), 'buy3_avg5': iv(b.get('buy3_avg5')),
             'buy_date': b.get('buy_date')} if ext else {}),
-        **({'rs': b.get('rs')} if has_rs else {}),
     } for c, b in board.items()]).execute()
     log.info(f'[주도업종] {target} 종목 {written}행 · 보드 {len(board)}업종 기록')
     return {'info': info}
