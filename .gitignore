@@ -45,3 +45,6 @@ heartbeat.txt
 
 # 뉴스봇 묶음 대기(실행 상태)
 news_bundle_pending.json
+
+# 매일 새로 쓰는 1년치 종가(collect_leading)
+data/close_1y.json.gz*

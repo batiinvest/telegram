@@ -3,43 +3,46 @@
 원본: 2026-09-19 영상 「1년간 미장에서 52주 신고가 전략, 다음을 위해 전략 업그레이드」 1:30~7:00
   ① 주도 업종 = [6개월 수익률 ÷ 하방 표준편차 순위] ∩ [장 마감 후 기관·외국인 수급을 쪼개 보아 꾸준히 매수가
      들어오는 섹터] — '매수'는 2024-10 영상 방식("이때 매수만 본다": 사모·투신·연금·외국인 매수 순위)
-     ∩ [코스피와 견준 상대강도 70 이상] — 원본 '일관성' 시트의 "rs 상위" (12-26 추가, 아래 구현 참고)
+     (여기에 업종 상대강도 70을 하나 더 본다 — 원본의 두 조건에는 없는 것, 아래 구현 참고)
      (11일선·20일선·10주선 위 여부도 같이 본다)
   ② 그 안에서 수급 오실레이터 빈집
   ③ 확률 높이기 — 거래대금 상위 · 컨센 상향 · 250일 신고가 중 하나
-  일일 스크린 — RS 70 이상이면서 그날 거래대금(또는 기관·외국인 매수) 150위 안에서 수급이 빈 종목
+  매일 보는 목록 — RS 70 이상이면서 그날 기관·외국인 매수 150위 안이고 수급이 빈 종목(후보 B)
   + 군집 현상(같은 색깔 종목들이 무리 지어 신고가)
 
-구현
-  - 업종 = WICS 중분류 28개. 지수는 FnGuide 공식 WICS 지수(wiseindex GetIndexPerformanceChart,
-    term=3 → 6개월 일별 127점) — 원저자가 쓰는 퀀티와이즈 WICS/WI26 계열과 같은 원천.
-  - 하방 표준편차 = sqrt(mean(min(일간수익률, 0)²)) (Sortino식 하방편차).
-  - 매수 순위 = 최근 20거래일 사모·투신·연금 시총대비 + 사모·투신·연금·외국인 매수대금 7개 지표의 백분위
-    평균(collect_flow_empty._rank_groups를 중분류 단위로). ⚠ 처음엔 기관+외국인 '순매수'가 플러스인 날 수로
-    했는데 반도체(모멘텀 2위)가 20일 중 6일·누적 마이너스로 빠져, 원저자가 같은 시기 꼽은 반도체와 어긋났다.
-    원저자는 '매수'를 본다 — 순매수 일수는 보드에 참고로만 남긴다.
-  - RS = 원저자 코드 「상대강도 종목(한국)(야후활용)」 그대로(12-24): 맨스필드 = (종목 ÷ 코스피) ÷ 그 52거래일
-    평균 − 1, 0~100 눈금 = 100 ÷ (1 + e^(−x ÷ 12)), 70 이상이 강한 종목(= 평균보다 약 10.2% 위). 코스닥 종목도
-    코스피와 견준다. 시세는 매도 규칙 사실용으로 이미 받는 KIS 일봉(수정주가)이라 더 받지 않는다.
-    12-23까지의 판정일 행은 IBD 방식(3·6·9·12개월 수익률의 전 종목 순위 1~99) — rsm이 없으면 옛 식이다.
-  - 업종 상대강도(12-26, 사용자 결정 "70 그대로") = 종목 RS와 같은 식에 평균만 126거래일: 맨스필드 =
-    (업종 지수 ÷ 코스피) ÷ 그 126거래일 평균 − 1. 126·70은 원저자의 국내 ETF·미국 업종 ETF 코드 값이고,
-    국내 '업종'에 70을 쓴 원본은 없다(규칙 시트는 "rs 상위"뿐) — 빌려 온 숫자다.
-    지수 6개월 점(term=3)은 때에 따라 118~126개라 모자란다 → 쌓아 둔 wics_index_daily에 이어 붙인다.
-    잴 수 없으면(지수·코스피 조회 실패) 그 업종은 앞의 두 조건만으로 정하고 경고를 남긴다.
-  ⚠ 주도 업종 기준(모멘텀·매수 각 상위 10)은 원본에 수치가 없어 정한 값이다.
+구현 — 12-27에 원본 코드 · 저장 숫자와 다시 맞췄다(docs/original_logic.md에 근거와 대조 결과)
+  - 업종 = WICS 중분류 28개. 지수는 FnGuide 공식 WICS 지수(wiseindex GetIndexPerformanceChart, term=3)를
+    쌓아 둔 wics_index_daily에 이어 붙여 꼭 126거래일로 잰다.
+  - 모멘텀 순위 = 원본 업종 코드의 Sortino 그대로: 일간수익률 평균 × 252 ÷ (내린 날 수익률만의 표준편차 × √252).
+    (12-24까지는 6개월 수익률 ÷ √평균(min(r,0)²) — 상위 10은 평균 9.8개 같지만 순위가 조금 달랐다)
+  - 매수 순위 = 원본 매수 목록 셋(기관 시총대비 평균 등수 · 기관 금액 평균 등수 · 외국인 금액)의 상위 50종목에
+    든 종목 수를 업종별로 최근 5거래일 더한 순서. 기관 = 사모 · 투신 · 연기금, 평균 등수 = 세 등수의 평균.
+    (12-24까지는 7개 지표를 업종 합계로 20거래일 더한 백분위 — 재료는 같지만 원본에 없는 셈이었다)
+    ⚠ 목록과 50위는 원본, '종목 수를 5거래일 더하기'는 원작자가 눈으로 하는 일을 숫자로 옮긴 것이다.
+  - RS = 원저자가 매일 쓰는 코드(2026-08 판) 그대로: ln(종목 ÷ 코스피)가 자기 60 · 120 · 250거래일 평균보다
+    얼마나 위인지 셋을 평균, 0~100 눈금 = 100 ÷ (1 + e^(−x ÷ 12)), 70 이상이 강한 종목. 코스닥 종목도 코스피와
+    견준다. 250일이 안 된 종목은 잴 수 있는 기간만 평균하고, 63일이 안 되면 비운다(원본과 같게).
+    ⚠ 12-24 판정까지는 같은 원저자의 옛 판(52거래일 하나)을 썼다 — 원본 10-28 · 12-23 목록과 견주니 새 판만
+    종목 수 · 순서까지 같았다. 그 앞 행은 IBD 방식(rsm이 없다).
+  - 후보 B의 150위 = 위 매수 목록 셋의 150위(원본 상대강도 파일이 담는 150종목). 순매수 순위가 아니다.
+  - 업종 상대강도 70(12-26, 사용자 결정) = 종목이 아닌 업종 지수로 잰 맨스필드 126거래일. 원본의 주도 업종
+    조건은 앞의 둘뿐이다 — 이 조건은 원본에 없다. 잴 수 없으면 그 업종은 앞의 둘만으로 정하고 경고를 남긴다.
+  ⚠ 주도 업종 기준(모멘텀 · 매수 각 상위 10)도 원본에 수치가 없어 정한 값이다.
 
 출력
   - leading_sectors: 판정일별 중분류 28개 보드
-  - market_data.lead_flags(판정일 행): {lead, mid, rs, rsm, tv, tvu, nb, cons, nh, cl}
-    rs = 상대강도 0~100, rsm = 눈금으로 바꾸기 전 값(코스피와 견준 힘이 52거래일 평균보다 몇 % 위인지)
-    tvu = 거래대금 상위150 ∧ 당일 상승, cl = 소분류 신고가 군집(09-19 회원 영상 — 후보 A의 OR 조건)
+  - market_data.lead_flags(판정일 행): {lead, mid, rs, rsm, bl, tv, tvu, nb, cons, nh, cl}
+    rs = 상대강도 0~100, rsm = 눈금으로 바꾸기 전 값(코스피와 견준 힘이 60 · 120 · 250일 평균보다 몇 % 위인지)
+    bl = 든 매수 목록 — c 기관 시총대비 · a 기관 금액 · f 외국인 금액 150위(없으면 빈 글자). 후보 B의 조건
+    tvu = 오른 종목 중 거래대금 상위 100, tv · nb = 거래대금 · 순매수 150위(12-24 판정까지의 후보 B, 지금은 참고)
+    cl = 소분류 신고가 군집(09-19 회원 영상 — 후보 A의 OR 조건)
     sv = 원저자 '일관성' 시트 매도 규칙 옆에 보여줄 사실(sell_facts — KIS 일봉·주봉, 판정 없음). 10-03 추가
     후보 판정(빈집·후보A·후보B)은 화면이 수급 위치·칸(flow_gauge)과 합쳐 계산한다(config.js flowIsEmpty·taerinEval).
 """
 
 import logging
 import math
+import statistics
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -61,16 +64,21 @@ LEAD_BUY_TOP = 10    # 매수 순위 상위 N개 중분류
 FLOW_DAYS = 20       # 수급 꾸준함을 보는 거래일
 FLOW_POS_MIN = 12    # 그중 기관+외국인 순매수가 플러스인 날이 이 이상(60%)이고 누적도 플러스
 NH_DAYS = 5          # 신고가 군집을 세는 거래일
-RANK_TOP = 150       # 거래대금·순매수 상위 기준(원본 "150등 이내")
+RANK_TOP = 150       # 매수 목록 · 거래대금 · 순매수 상위 기준(원본 "150등 이내")
+TV_UP_TOP = 100      # 오른 종목 중 거래대금 상위 — 원본 '당일 거래대금 상위 + 상승' 목록이 늘 100종목
+LIST_TOP = 50        # 업종을 볼 때 매수 목록의 깊이 — 원본 목록 50종목 · 색칠도 50위까지
+LIST_DAYS = 5        # 매수가 꾸준한지 보는 거래일 — 원본 파일이 하루 한 장씩 남겨 두는 날 수
 CLUSTER_MIN = 3      # 신고가 군집 = 같은 WICS 소분류에서 최근 NH_DAYS일 52주 신고가 종목이 이 이상
                      # (원본에 수치 없음 — "같은 색깔 종목들이 무리 지어 신고가", 09-19 회원 영상)
 CONS_DAYS = 30       # 컨센 상향으로 보는 최근 기간(달력일)
 RS_WORKERS = 8
-RS_DAYS = 52         # 상대강도 평균 기간(거래일) · RS_SCALE = 0~100 눈금의 기울기 — 둘 다 원저자 코드 값
+RS_WINS = (60, 120, 250)   # 상대강도 평균 기간(거래일) · RS_MIN = 최소 거래일 · RS_SCALE = 0~100 눈금의 기울기 — 원저자 코드 값
+RS_MIN = 63
 RS_SCALE = 12
-SEC_RS_DAYS = 126    # 업종 상대강도 평균 기간(거래일) — 원저자 업종 ETF 코드 값
+SEC_RS_DAYS = 126    # 업종 모멘텀 · 상대강도 기간(거래일) — 원저자 업종 ETF 코드 값
 SEC_RS_MIN = 70      # 주도 업종이 되는 업종 상대강도 — 화면 sector-lead.js _SL_RS·financials.js _FIN_LEAD_RS와 같게
-KOSPI_BACK = 230     # 코스피를 거슬러 받는 달력일 — 126거래일(긴 연휴 포함)보다 넉넉하게
+KOSPI_BACK = 400     # 코스피를 거슬러 받는 달력일 — 250거래일보다 넉넉하게
+WICS_BACK = 230      # 업종 지수를 거슬러 읽는 달력일 — 126거래일(긴 연휴 포함)보다 넉넉하게
 
 
 def _thread_client():
@@ -115,24 +123,34 @@ def _ma(vals, n):
     return sum(vals[-n:]) / n if len(vals) >= n else None
 
 
+def sortino(closes: list) -> float | None:
+    """원본 업종 코드의 Sortino — 평균 × 252 ÷ (내린 날 수익률의 표본 표준편차 × √252). 내린 날이 5일 미만이면 None."""
+    rets = [b / a - 1 for a, b in zip(closes, closes[1:])]
+    down = [r for r in rets if r < 0]
+    if len(down) < 5:
+        return None
+    dev = statistics.stdev(down) * math.sqrt(252)
+    return statistics.fmean(rets) * 252 / dev if dev else None
+
+
 def sector_momentum(series: dict) -> dict:
-    """6개월 수익률 ÷ 하방 표준편차 + 이평선 위 여부 → {code: {...}}"""
+    """최근 126거래일 Sortino 순위 + 이평선 위 여부 → {code: {...}}. 지수가 101일이 안 되면 뺀다(원본과 같게)."""
     out = {}
     for code, (name, pts) in series.items():
+        pts = pts[-SEC_RS_DAYS:]
         closes = [v for _, v in pts]
-        if len(closes) < 60:
+        if len(closes) < SEC_RS_DAYS * 0.8:
             continue
-        rets = [closes[i] / closes[i - 1] - 1 for i in range(1, len(closes))]
-        dd = math.sqrt(sum(min(r, 0) ** 2 for r in rets) / len(rets))
-        r6 = closes[-1] / closes[0] - 1
+        down = [b / a - 1 for a, b in zip(closes, closes[1:]) if b < a]
         last = closes[-1]
         ma = {n: _ma(closes, n) for n in (11, 20, 50)}
         out[code] = {
-            'name': name, 'last_date': pts[-1][0], 'ret_6m': r6 * 100, 'down_dev': dd * 100,
-            'score': (r6 / dd) if dd > 0 else None,
-            'above_ma11': ma[11] is not None and last > ma[11],
-            'above_ma20': ma[20] is not None and last > ma[20],
-            'above_ma50': ma[50] is not None and last > ma[50],
+            'name': name, 'last_date': pts[-1][0], 'ret_6m': (last / closes[0] - 1) * 100,
+            'down_dev': statistics.stdev(down) * 100 if len(down) > 1 else 0.0,
+            'score': sortino(closes),
+            'above_ma11': ma[11] is not None and last >= ma[11],
+            'above_ma20': ma[20] is not None and last >= ma[20],
+            'above_ma50': ma[50] is not None and last >= ma[50],
             'ret_1d': (closes[-1] / closes[-2] - 1) * 100,
             # 시황 카드 6개월 추이 — 첫날=1 정규화
             'spark': [round(v / closes[0], 4) for v in closes],
@@ -163,19 +181,27 @@ def sector_rs(points: dict, kospi: dict) -> float | None:
     return _mansfield(rel, SEC_RS_DAYS)[0] if len(rel) >= SEC_RS_DAYS else None
 
 
-def sector_rs_all(sb, series: dict, kospi: dict, target: str) -> dict:
-    """{중분류: 상대강도} — 쌓아 둔 지수(wics_index_daily)에 방금 받은 6개월 지수를 덮어 이어 붙인다."""
+def join_series(sb, series: dict, target: str) -> dict:
+    """방금 받은 6개월 지수를 쌓아 둔 지수(wics_index_daily)에 덮어 이어 붙인다 → {중분류: (이름, [(iso, 지수)…])}
+
+    6개월 자료(term=3)는 때에 따라 118~126개라 126거래일을 재기에 모자라는 날이 있다.
+    """
     past = defaultdict(dict)
     try:
-        since = (date.fromisoformat(target) - timedelta(days=KOSPI_BACK)).isoformat()
+        since = (date.fromisoformat(target) - timedelta(days=WICS_BACK)).isoformat()
         for r in fetch_all_pages(sb.table('wics_index_daily').select('base_date,mid_code,close_idx')
                                  .gte('base_date', since).lte('base_date', target)
                                  .order('base_date').order('mid_code')):
             past[r['mid_code']][r['base_date']] = float(r['close_idx'])
     except Exception as e:
         log.warning(f'[주도업종] 쌓아 둔 업종 지수 조회 실패 — 방금 받은 6개월만 씁니다: {e}')
-    out = {c: sector_rs({**past.get(c, {}), **{d: v for d, v in pts if d <= target}}, kospi)
-           for c, (_, pts) in series.items()}
+    return {c: (name, sorted({**past.get(c, {}), **{d: v for d, v in pts if d <= target}}.items()))
+            for c, (name, pts) in series.items()}
+
+
+def sector_rs_all(series: dict, kospi: dict) -> dict:
+    """{중분류: 상대강도} — series는 join_series가 이어 붙인 것"""
+    out = {c: sector_rs(dict(pts), kospi) for c, (_, pts) in series.items()}
     miss = [series[c][0] for c, v in out.items() if v is None]
     if miss:
         log.warning(f"[주도업종] 상대강도를 못 잰 업종 {len(miss)}개 — 모멘텀·매수 조건만 봅니다: {' · '.join(miss)}")
@@ -197,7 +223,7 @@ def _load_window(companies: list, since: str) -> list:
             _thread_client().table('market_data')
               .select('stock_code,base_date,price,high_price,low_price,market_cap,trading_value,volume,'
                       'foreign_net_buy,institution_net_buy,hgpr_cls,price_change_rate,'
-                      'pef_buy_amt,trust_buy_amt,pension_buy_amt')
+                      'pef_buy_amt,trust_buy_amt,pension_buy_amt,foreign_buy_amt')
               .in_('stock_code', chunk).gte('base_date', since)
               .order('base_date').order('stock_code'))
     rows = []
@@ -387,28 +413,31 @@ def kospi_closes(sb, start: str, target: str) -> dict:
     return {d.replace('-', ''): v for d, v in out.items()}
 
 
-def mansfield_rs(day: list, kospi: dict, target: str, price: float | None = None) -> tuple | None:
-    """원저자 상대강도 → (0~100 눈금, 눈금 전 %). 코스피와 함께 거래된 날이 52일이 안 되면 None(원본도 빈칸).
+def stock_rs(closes: dict, kospi: dict, target: str, price: float | None = None) -> tuple | None:
+    """원저자 상대강도 → (0~100 눈금, 눈금 전 %). 코스피와 함께 거래된 날이 63일이 안 되거나 판정일 값이 없으면 None.
 
-    day = 최근→과거 일봉, price = 판정일 정규장 종가 — KIS 당일 봉은 시간외가 섞여 종가만 바꿔 넣는다(sell_facts와 같게).
+    closes = {YYYYMMDD: 수정종가} 약 1년치, price = 판정일 정규장 종가 — KIS 당일 봉은 시간외가 섞여 바꿔 넣는다.
+    ln(종목 ÷ 코스피)가 자기 60 · 120 · 250거래일 평균보다 얼마나 위인지(×100)를 평균한다. 반올림도 원본 순서대로.
     """
     t = target.replace('-', '')
-    rel = []
-    for b in day:
-        if b['d'] <= t and kospi.get(b['d']):
-            rel.append((b['d'], (price if price and b['d'] == t else b['c']) / kospi[b['d']]))
-    if len(rel) < RS_DAYS or rel[0][0] != t:
+    days = sorted((d for d in closes if d <= t and closes[d] > 0 and kospi.get(d)), reverse=True)
+    if len(days) < RS_MIN or days[0] != t:
         return None
-    return _mansfield([v for _, v in rel], RS_DAYS)
+    rel = [math.log((price if price and d == t else closes[d]) / kospi[d]) for d in days[:max(RS_WINS)]]
+    vals = [round((rel[0] - sum(rel[:n]) / n) * 100, 2) for n in RS_WINS if len(rel) >= n]
+    raw = round(sum(vals) / len(vals), 2)
+    return round(100 / (1 + math.exp(-raw / RS_SCALE)), 2), raw
 
 
 def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None = None,
-                kospi: dict | None = None) -> tuple:
-    """종목마다 KIS 주봉(1년) + 일봉(100거래일) 한 번씩.
-    → (상대강도 {코드: (rs, rsm)} — mansfield_rs, 매도 규칙 사실 {코드: sell_facts})"""
+                kospi: dict | None = None, hist=None) -> tuple:
+    """종목마다 KIS 주봉(1년) + 일봉(100거래일) 한 번씩 — 1년치 종가는 close_history가 이어 붙인다(hist를 고쳐 쓴다).
+    → (상대강도 {코드: (rs, rsm)} — stock_rs, 매도 규칙 사실 {코드: sell_facts})"""
+    from close_history import CloseHistory, extend
     end = date.today().strftime('%Y%m%d')
     w_start = (date.today() - timedelta(days=400)).strftime('%Y%m%d')
     d_start = (date.today() - timedelta(days=160)).strftime('%Y%m%d')
+    hist = CloseHistory() if hist is None else hist
     if not (kospi or {}).get(target.replace('-', '')):
         log.error(f'[RS] {target} 코스피 종가가 없어 상대강도를 비워 둡니다')
         kospi = {}
@@ -423,14 +452,18 @@ def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None 
         except Exception:
             wk = []
         sv = sell_facts(day, wk, target, (krx_now or {}).get(code)) if wk else None
-        return code, mansfield_rs(day, kospi, target, price_now.get(code)), sv
+        closes = extend(hist.get(code), day, lambda s, e: _chart(code, s, e, 'D')) if day else None
+        return code, closes, sv
 
     rs, sell = {}, {}
     t0 = time.time()
     with ThreadPoolExecutor(RS_WORKERS) as ex:
-        for code, v, sv in ex.map(one, codes):
-            if v is not None:
-                rs[code] = v
+        for code, closes, sv in ex.map(one, codes):
+            if closes:
+                hist.put(code, closes)
+                v = stock_rs(closes, kospi, target, price_now.get(code))
+                if v is not None:
+                    rs[code] = v
             if sv:
                 sell[code] = sv
     log.info(f'[RS·매도규칙] {len(codes)}종목 주봉·일봉 조회 {time.time() - t0:.0f}초 → RS {len(rs)}종목 · 매도 규칙 사실 {len(sell)}종목')
@@ -438,18 +471,13 @@ def rs_and_sell(codes: list, price_now: dict, target: str, krx_now: dict | None 
 
 
 def cons_up_codes(sb, target: str) -> set:
-    """판정일까지 CONS_DAYS일 안에 영업이익(없으면 매출) 추정치가 상향된 종목.
+    """판정일까지 CONS_DAYS일(원본 '1개월 컨센') 안에 영업이익 추정치가 상향된 종목.
     오늘이 아니라 판정일부터 센다 — 주말에 다시 계산하면 창이 밀려 상향 종목이 빠졌다(12-26, 12-24 판정 16 → 9종목)."""
     since = (date.fromisoformat(target) - timedelta(days=CONS_DAYS)).isoformat()
     rows = fetch_all_pages(sb.table('estimate_revisions')
-                           .select('stock_code,new_est_date,op_profit_change_pct,revenue_change_pct')
+                           .select('stock_code,new_est_date,op_profit_change_pct')
                            .gte('new_est_date', since).lte('new_est_date', target).order('new_est_date').order('stock_code'))
-    up = set()
-    for r in rows:
-        chg = r['op_profit_change_pct'] if r['op_profit_change_pct'] is not None else r['revenue_change_pct']
-        if chg is not None and chg > 0:
-            up.add(r['stock_code'])
-    return up
+    return {r['stock_code'] for r in rows if (r['op_profit_change_pct'] or 0) > 0}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -483,14 +511,62 @@ def _has_schema(sb) -> bool:
         return False
 
 
-def buy_ranks(sb, mid_of: dict) -> dict:
-    """중분류별 사모·투신·연금·외국인 매수 순위 → {mid: (rank, score)}"""
-    from collect_flow_empty import _load_buy_rows, _rank_groups
-    groups = {c: m for c, m in mid_of.items() if m}
-    _per, rows, cinfo = _rank_groups(_load_buy_rows(sb, list(groups)), groups)
-    if not rows:
-        log.warning(f"[주도업종] 매수 순위 계산 불가: {cinfo.get('reason')}")
-    return {r['grp']: (r['rank'], r['score']) for r in rows}
+def _rank_desc(vals: dict) -> dict:
+    """엑셀 RANK와 같은 등수 — 큰 값이 1위, 같은 값은 같은 등수"""
+    first = {}
+    for i, v in enumerate(sorted(vals.values(), reverse=True), 1):
+        first.setdefault(v, i)
+    return {k: first[v] for k, v in vals.items()}
+
+
+def buy_lists(rows: list) -> dict:
+    """하루치 매수 목록 셋 → {'c': 기관 시총대비, 'a': 기관 금액, 'f': 외국인 금액} (각 종목코드, 1위부터 RANK_TOP개)
+
+    원본 「종목피킹」 유동성 컨셉 시트 — 사모 · 투신 · 연기금 매수대금(과 ÷ 시가총액)의 등수를 각각 매겨 셋을 평균한다.
+    10-01~10-08 닷새를 원본에 저장된 등수와 견주면 세 목록 상위 50종목 750칸 중 749칸이 같다.
+    """
+    ok = [r for r in rows if r.get('market_cap') and all(r.get(k) is not None for k in BUY3)]
+    if not ok:
+        return {}
+
+    def avg_rank(per_cap):
+        rk = [_rank_desc({r['stock_code']: r[k] / r['market_cap'] if per_cap else r[k] for r in ok}) for k in BUY3]
+        return {r['stock_code']: sum(x[r['stock_code']] for x in rk) for r in ok}
+    score = {'c': avg_rank(True), 'a': avg_rank(False),
+             'f': _rank_desc({r['stock_code']: r.get('foreign_buy_amt') or 0 for r in ok})}
+    return {k: sorted(m, key=lambda c: (m[c], c))[:RANK_TOP] for k, m in score.items()}
+
+
+def buy_lists_by_day(rows: list, target: str) -> dict:
+    """{날짜: buy_lists} — 매수대금이 대부분 종목에 있는 최근 LIST_DAYS거래일(판정일까지).
+
+    매수대금은 KIS가 전 거래일까지만 주는 날이 있어, 그런 날은 하루 앞선 날이 최신이 된다.
+    """
+    by = defaultdict(list)
+    for r in rows:
+        if r['base_date'] <= target and r.get('pef_buy_amt') is not None:
+            by[r['base_date']].append(r)
+    top = max(map(len, by.values()), default=0)
+    days = sorted(d for d, v in by.items() if len(v) >= top * 0.9)[-LIST_DAYS:]
+    return {d: buy_lists(by[d]) for d in days}
+
+
+def buy_ranks(lists: dict, mid_of: dict) -> dict:
+    """업종별 매수 순위 → {mid: (순위, 종목 수 합)} — 매수 목록 셋의 상위 LIST_TOP에 든 종목 수를 날마다 더한다.
+    같으면 최근 날에 더 많은 업종이 앞. 하나도 없는 업종은 순위를 매기지 않는다."""
+    if len(lists) < LIST_DAYS:
+        log.warning(f'[주도업종] 매수대금이 있는 날이 {len(lists)}일뿐 — 있는 날로 매수 순위를 셉니다')
+    n, last = defaultdict(int), defaultdict(int)
+    newest = max(lists, default=None)
+    for d, ls in lists.items():
+        for codes in ls.values():
+            for c in codes[:LIST_TOP]:
+                mid = mid_of.get(c)
+                if mid:
+                    n[mid] += 1
+                    last[mid] += d == newest
+    order = sorted(n, key=lambda m: (-n[m], -last[m], m))
+    return {m: (i, n[m]) for i, m in enumerate(order, 1)}
 
 
 EMPTY_MAX_FILL = 2   # 수급 위치가 없는 옛 행의 빈집 = 수급 칸 2개 이하 (config.js FLOW_EMPTY_MAX_FILL과 같게)
@@ -552,7 +628,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
             mid_name.setdefault(c['wics_code'][:5], c['wics_mid'])
 
     # ① 업종 모멘텀 (FnGuide WICS 지수)
-    series = fetch_mid_series(target.replace('-', ''), mid_name)
+    series = join_series(sb, fetch_mid_series(target.replace('-', ''), mid_name), target)
     mom = sector_momentum(series)
     idx_last = max((m['last_date'] for m in mom.values()), default=None)
     if idx_last != target:
@@ -571,9 +647,10 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     rows = _load_window(companies, since)
     flows, flow_days = sector_flows(rows, mid_of, target)
     interest = sector_interest(rows, mid_of, target)
-    buys = buy_ranks(sb, mid_of)
+    lists = buy_lists_by_day(rows, target)
+    buys = buy_ranks(lists, mid_of)
     kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)
-    sec_rs = sector_rs_all(sb, series, kospi, target)
+    sec_rs = sector_rs_all(series, kospi)
 
     board = {}
     for code, m in mom.items():
@@ -604,8 +681,13 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     nb_top = {c for c, v in sorted(nb_val.items(), key=lambda kv: -kv[1])[:RANK_TOP] if v > 0}
     nh_today = {r['stock_code'] for r in today if r.get('hgpr_cls') == '신고가'}
     # 원본 09-19 회원 영상: "아침마다 거래대금이 상위이면서 주가가 플러스인 것들 리스트를 본다"
-    tv_up = {r['stock_code'] for r in today
-             if r['stock_code'] in tv_top and (r.get('price_change_rate') or 0) > 0}
+    tv_up = {r['stock_code'] for r in sorted((r for r in today if r['trading_value'] and (r.get('price_change_rate') or 0) > 0),
+                                             key=lambda r: -r['trading_value'])[:TV_UP_TOP]}
+    # 후보 B — "그날 150등 안에서 기관이나 외국인이 많이 산 것"
+    in_list = defaultdict(str)
+    for k, codes in (lists[max(lists)] if lists else {}).items():
+        for c in codes:
+            in_list[c] += k
     clusters = nh_clusters(rows, ind_of, target)
     cons = cons_up_codes(sb, target)
     # 원본 1400종목 파일이 보는 범위 — 화면 config.js taerinEval이 이 밖의 종목을 후보에서 뺀다
@@ -615,7 +697,12 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
     rs_map, sv_map = {}, {}
     if rs:
-        rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi)
+        import close_history
+        hist = close_history.load()
+        rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi, hist)
+        if not dry:
+            close_history.save(hist)
+        del hist
 
     flags = {}
     for c in companies:
@@ -625,7 +712,7 @@ def run(dry: bool = False, rs: bool = True) -> dict:
         mid = mid_of.get(code)
         flags[code] = {'lead': bool(mid and board.get(mid, {}).get('leading')), 'mid': mid,
                        'rs': rs_map.get(code, (None, None))[0], 'rsm': rs_map.get(code, (None, None))[1],
-                       'tv': code in tv_top, 'nb': code in nb_top, 'tvu': code in tv_up,
+                       'bl': in_list.get(code, ''), 'tv': code in tv_top, 'nb': code in nb_top, 'tvu': code in tv_up,
                        'cl': ind_of.get(code) in clusters,
                        'cons': code in cons, 'nh': code in nh_today, 'u14': code in uni}
         if code in sv_map:
@@ -633,11 +720,12 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     info = {'target': target, 'leads': [board[c]['name'] for c in leads], 'flags': len(flags),
             'lead_stocks': sum(1 for f in flags.values() if f['lead']),
             'rs70': sum(1 for f in flags.values() if (f['rs'] or 0) >= 70),
-            'tv': len(tv_top), 'tvu': len(tv_up), 'nb': len(nb_top), 'cons': len(cons & set(flags)),
+            'bl': len(in_list), 'bl_date': max(lists, default=None), 'tv': len(tv_top), 'tvu': len(tv_up),
+            'nb': len(nb_top), 'cons': len(cons & set(flags)),
             'nh': len(nh_today), 'clusters': len(clusters),
             'cl': sum(1 for f in flags.values() if f['cl'])}
     log.info(f"[주도업종] 종목 조건 {info['flags']}종목 — 주도 업종 소속 {info['lead_stocks']} · RS70+ {info['rs70']}"
-             f" · 거래대금150 {info['tv']}(상승 {info['tvu']}) · 순매수150 {info['nb']} · 컨센상향 {info['cons']}"
+             f" · 매수 목록 150위 {info['bl']}({info['bl_date']}) · 거래대금↑ {info['tvu']} · 컨센상향 {info['cons']}"
              f" · 신고가 {info['nh']} · 군집 소분류 {info['clusters']}개({info['cl']}종목)")
     if dry:
         return {'board': board, 'flags': flags, 'info': info}

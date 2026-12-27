@@ -170,5 +170,5 @@ def test_consensus_window_follows_judgement_day(monkeypatch):
             {'stock_code': 'C', 'op_profit_change_pct': None, 'revenue_change_pct': 1}]
     monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: list(q.rows))
     got = cl.cons_up_codes(type('SB', (), {'table': lambda s, t: E(rows)})(), '2026-12-24')
-    assert got == {'A', 'C'} and seen['to'] == '2026-12-24'
+    assert got == {'A'} and seen['to'] == '2026-12-24'
     assert seen['from'] == (dt.date(2026, 12, 24) - dt.timedelta(days=cl.CONS_DAYS)).isoformat()

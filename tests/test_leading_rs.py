@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""종목 상대강도 = 원저자 한국 종목 코드와 같은 식 (2026-12-24) — 코스피 대비 52거래일 맨스필드, 0~100 눈금.
+"""종목 상대강도 = 원저자 한국 종목 코드와 같은 식 (2026-12-24) — 코스피와 견준 힘의 60 · 120 · 250거래일 평균, 0~100 눈금.
+12-27에 원저자의 새 판(2026-08)으로 바꿨다 — 원본 10-28 · 12-23 목록과 종목 수 · 순서까지 같은 식은 이쪽이다.
 
-기준값은 원저자 코드의 식을 여기 그대로 옮겨(rolling 52 · scale 12) 계산한다. DB · KIS는 가짜(외부 의존 없음).
+기준값은 원저자 코드의 식을 여기 그대로 옮겨(ln · rolling 60/120/250 · scale 12) 계산한다. DB · KIS는 가짜(외부 의존 없음).
 """
 import datetime as dt
 import math
@@ -31,42 +32,54 @@ def wave(n, base, amp, k):
     return [base * (1 + amp * math.sin(i / k)) for i in range(n)]
 
 
-def test_same_as_original_formula():
+def closes_of(closes):
+    return dict(zip(dates(len(closes)), closes))
+
+
+def original(px, ks):
+    """원본(2026-08 판) 식 그대로 — 과거 → 최근 판다스 시리즈로"""
     pd = pytest.importorskip('pandas')
-    px, ks = wave(90, 50000, .2, 9), wave(90, 5200, .05, 14)
-    kospi = dict(zip(dates(90), ks))
-    rel = pd.Series(px[::-1]) / pd.Series(ks[::-1])                       # 원본: 과거 → 최근
-    raw = float((((rel / rel.rolling(window=52).mean()) - 1) * 100).iloc[-1])
-    assert cl.mansfield_rs(bars(px), kospi, T) == (round(100 * (1 / (1 + math.exp(-raw / 12))), 2), round(raw, 2))
+    rel = (pd.Series(px[::-1]) / pd.Series(ks[::-1])).map(math.log)
+    vals = []
+    for win in (60, 120, 250):
+        if len(rel) >= win:
+            vals.append(round(float(((rel - rel.rolling(window=win, min_periods=win).mean()) * 100).iloc[-1]), 2))
+    raw = round(sum(vals) / len(vals), 2)
+    return round(100 * (1 / (1 + math.exp(-raw / 12))), 2), raw
 
 
-def test_moves_with_kospi_is_50_and_70_means_ten_percent_above():
-    ks = wave(60, 5200, .1, 7)
-    kospi = dict(zip(dates(60), ks))
-    assert cl.mansfield_rs(bars([v * 10 for v in ks]), kospi, T) == (50.0, 0.0)
+@pytest.mark.parametrize('n', [300, 251, 250, 249, 130, 119, 63])          # 짧으면 잴 수 있는 기간만 평균한다
+def test_same_as_original_formula(n):
+    px, ks = wave(n, 50000, .2, 9), wave(n, 5200, .05, 14)
+    assert cl.stock_rs(closes_of(px), closes_of(ks), T) == original(px, ks)
+
+
+def test_moves_with_kospi_is_50():
+    ks = wave(260, 5200, .1, 7)
+    assert cl.stock_rs(closes_of([v * 10 for v in ks]), closes_of(ks), T) == (50.0, 0.0)
     assert round(12 * math.log(70 / 30), 1) == 10.2
 
 
-def test_needs_52_days_traded_together():
-    kospi = dict(zip(dates(80), [5000.0] * 80))
-    assert cl.mansfield_rs(bars([1000.0] * 51), kospi, T) is None         # 새로 상장한 종목
-    assert cl.mansfield_rs(bars([1000.0] * 52), kospi, T) == (50.0, 0.0)
-    del kospi[dates(80)[5]]                                               # 코스피가 없는 날은 빼고 센다
-    assert cl.mansfield_rs(bars([1000.0] * 52), kospi, T) is None
-    assert cl.mansfield_rs(bars([1000.0] * 53), kospi, T) == (50.0, 0.0)
+def test_needs_63_days_traded_together():
+    kospi = closes_of([5000.0] * 80)
+    assert cl.stock_rs(closes_of([1000.0] * 62), kospi, T) is None         # 새로 상장한 종목
+    assert cl.stock_rs(closes_of([1000.0] * 63), kospi, T) == (50.0, 0.0)
+    del kospi[dates(80)[5]]                                                # 코스피가 없는 날은 빼고 센다
+    assert cl.stock_rs(closes_of([1000.0] * 63), kospi, T) is None
+    assert cl.stock_rs(closes_of([1000.0] * 64), kospi, T) == (50.0, 0.0)
 
 
-def test_official_close_replaces_only_that_day_and_later_bars_ignored():
-    kospi = dict(zip(dates(80), [5000.0] * 80))
-    day = bars([1300.0] + [1000.0] * 60)                                  # 당일 봉에 시간외 값이 섞였다
-    assert cl.mansfield_rs(day, kospi, T, 1000) == (50.0, 0.0)
-    later = [{'d': '20261224', 'o': 1, 'h': 1, 'l': 1, 'c': 9999.0}] + day
-    assert cl.mansfield_rs(later, dict(kospi, **{'20261224': 5000.0}), T, 1000) == (50.0, 0.0)
-    assert cl.mansfield_rs(day[1:], kospi, T, 1000) is None               # 판정일 봉이 없으면 비운다
+def test_official_close_replaces_only_that_day_and_later_days_ignored():
+    kospi = closes_of([5000.0] * 80)
+    px = closes_of([1300.0] + [1000.0] * 70)                               # 당일 값에 시간외가 섞였다
+    assert cl.stock_rs(px, kospi, T, 1000) == (50.0, 0.0)
+    assert cl.stock_rs(dict(px, **{'20261224': 9999.0}), dict(kospi, **{'20261224': 5000.0}), T, 1000) == (50.0, 0.0)
+    del px[dates(1)[0]]
+    assert cl.stock_rs(px, kospi, T, 1000) is None                         # 판정일 값이 없으면 비운다
 
 
 def test_no_kospi_leaves_rs_empty_but_keeps_sell_facts(monkeypatch, caplog):
-    monkeypatch.setattr(cl, '_chart', lambda code, s, e, div: bars([1000.0] * 60))
+    monkeypatch.setattr(cl, '_chart', lambda code, s, e, div: bars([1000.0] * 70))
     rs, sell = cl.rs_and_sell(['000001'], {'000001': 1000}, T, None, {})
     assert rs == {} and '000001' in sell and '코스피' in caplog.text
     rs, _ = cl.rs_and_sell(['000001'], {'000001': 1000}, T, None, dict(zip(dates(80), [5000.0] * 80)))
@@ -113,14 +126,14 @@ def test_sector_rs_fills_short_six_months_from_saved_index(monkeypatch, caplog):
     series = {'G1': ('가', [(d, 100.0) for d in reversed(ds[:118])])}
     monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: [
         {'mid_code': 'G1', 'base_date': d, 'close_idx': '100' if i >= 118 else '1'} for i, d in enumerate(ds)])
-    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': 50.0}
+    assert cl.sector_rs_all(cl.join_series(NoDb(), series, T), kospi) == {'G1': 50.0}
     monkeypatch.setattr(cl, 'fetch_all_pages', lambda q: [])
-    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': None} and '가' in caplog.text
+    assert cl.sector_rs_all(cl.join_series(NoDb(), series, T), kospi) == {'G1': None} and '가' in caplog.text
 
     def boom(q):
         raise RuntimeError('끊김')
     monkeypatch.setattr(cl, 'fetch_all_pages', boom)                      # 표를 못 읽어도 잡은 멈추지 않는다
-    assert cl.sector_rs_all(NoDb(), series, kospi, T) == {'G1': None}
+    assert cl.sector_rs_all(cl.join_series(NoDb(), series, T), kospi) == {'G1': None}
 
 
 def test_leading_needs_all_three():
