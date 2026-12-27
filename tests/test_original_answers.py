@@ -122,3 +122,34 @@ def test_crowding_from_our_source(crowd):
     ans = [crowd['ans'][d][4] for d in late]
     assert all((got[b]['osc'] > got[a]['osc']) == (y > x) for a, b, x, y in zip(late, late[1:], ans, ans[1:]))
     assert max(abs(got[d]['corr30'] - crowd['corr'][d]) for d in late) < .0002
+
+
+# ── 꾸준히 오른 종목 · 코스닥 업종 상관관계 (정답지 = 같은 폴더의 momentum_kosdaq.json.gz) ──────────
+MK = os.path.join(os.path.dirname(HERE), 'momentum_kosdaq.json.gz')
+
+
+@pytest.fixture(scope='module')
+def mk():
+    if not os.path.exists(MK):
+        pytest.skip('모멘텀 · 코스닥 상관 정답지가 이 컴퓨터에 없음')
+    with gzip.open(MK, 'rt', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def test_stock_momentum_table_is_the_original(mk):
+    """원본 자료 엑셀 셋(2026-09-28)에 원본 코드를 돌려 나온 표와 600칸 모두 같다. 원본 엑셀에는 결과가 저장돼 있지 않다."""
+    import stock_momentum as mo
+    for k, v in mk['momentum'].items():
+        closes = {c: {d: p for d, p in zip(v['days'], px) if p} for c, px in v['px'].items()}      # 상장 전 0은 빈칸
+        days, table, _ = mo.rank(closes, v['days'])
+        assert len(days) == 10 and table == v['top'], k
+
+
+def test_kosdaq_corr_formula_is_the_original(mk):
+    """원본이 저장한 코스닥 업종지수를 넣으면 원본 상관관계 1,169일과 모두 같다"""
+    import kosdaq_corr as kc
+    q = mk['kosdaq']
+    ret = {b: [y / x - 1 for x, y in zip(q['close'][a], q['close'][b])] for a, b in zip(q['days'], q['days'][1:])}
+    got = dict(zip(*kc.corr_series(ret)))
+    both = [d for d in q['corr'] if d in got]
+    assert len(both) == 1169 and max(abs(got[d] - q['corr'][d]) for d in both) < 1e-5

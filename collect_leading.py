@@ -692,13 +692,19 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
     price_now = {r['stock_code']: r['price'] for r in today if r['price']}
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
     rs_map, sv_map = _stored_rs(sb, target) if keep_rs else ({}, {})
+    import close_history
+    hist = close_history.load()
     if rs and not rs_map:
-        import close_history
-        hist = close_history.load()
         rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi, hist)
         if not dry:
             close_history.save(hist)
-        del hist
+    # 매수 목록 셋 안에서 꾸준히 오른 차례(원본 'Momentum (risk-adjusted)' 표) — 아침에 매수 목록이 바뀌면 다시 매긴다
+    try:
+        import stock_momentum
+        stock_momentum.run(sb, lists, hist, price_now, kospi, target, dry)
+    except Exception as e:
+        log.warning(f'[주도업종] 꾸준히 오른 종목을 매기지 못했습니다: {e}')
+    del hist
 
     flags = {}
     for c in companies:

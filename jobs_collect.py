@@ -1078,19 +1078,29 @@ def job_sector_market():
     """평일 19:55 · 21:30 — 업종 쏠림지수 · 상관관계(FnGuide 업종지수 26개, 원본과 같은 묶음) + WICS 중분류 지수 쌓기.
 
     지수 회사가 당일 값을 19:30 무렵 올려서 저녁 수급 정산(18:50)에서 떼어 냈다 — 거기서는 늘 하루 전 값이 나왔다.
-    약 1분(KIS 호출 없음). 그날 값이 이미 있으면 건너뛰고, 21:30에도 없으면 실패로 알린다."""
+    약 1분(KIS 호출 없음). 그날 값이 이미 있으면 건너뛰고, 21:30에도 없으면 실패로 알린다.
+    코스닥 업종끼리의 상관관계(kosdaq_corr — 저녁 정산이 맞춘 종가와 업종지수 구성종목)도 이어서 적는다."""
+    today, late = datetime.date.today().isoformat(), datetime.datetime.now().hour >= 21
     try:
         import collect_sector_market as sm
-        today = datetime.date.today().isoformat()
         if sm.saved_day(sm.get_supabase_client()) >= today:
             logging.info("=== [업종쏠림] 오늘 값이 이미 있음 — 건너뜀 ===")
-            return
-        r = sm.run()
-        if r['date'] < today and datetime.datetime.now().hour >= 21:
-            raise RuntimeError(f"업종지수가 아직 {r['date']} 값 — 오늘 값이 올라오지 않음")
-        logging.info(f"=== [업종쏠림] 완료: {r['date']} ({r['days']}일 기록) ===")
+        else:
+            r = sm.run()
+            if r['date'] < today and late:
+                raise RuntimeError(f"업종지수가 아직 {r['date']} 값 — 오늘 값이 올라오지 않음")
+            logging.info(f"=== [업종쏠림] 완료: {r['date']} ({r['days']}일 기록) ===")
     except Exception as e:
         logging.error(f"❌ [업종쏠림] 오류: {e}")
+        mark_failed(e)
+    try:
+        import kosdaq_corr as kc
+        if kc.saved_day(kc.get_supabase_client()) < today:
+            r = kc.run()
+            if r['date'] < today and late:
+                raise RuntimeError(f"종가 이력이 아직 {r['date']} — 저녁 정산이 끝나지 않음")
+    except Exception as e:
+        logging.error(f"❌ [코스닥 상관] 오류: {e}")
         mark_failed(e)
 
 

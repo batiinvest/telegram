@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'close_1y.json.gz')
 NEED = 250        # 상대강도가 보는 가장 긴 기간(거래일)
-KEEP = 260        # 남기는 거래일
+KEEP = 270        # 남기는 거래일 — stock_momentum이 252거래일 창을 최근 10일 동안 하루씩 밀며 본다(261일)
 FULL_CALL = 100   # KIS 일봉 한 번에 주는 최대 개수
 
 

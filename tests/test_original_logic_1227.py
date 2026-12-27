@@ -107,9 +107,9 @@ def test_first_time_fetches_until_250_then_no_more_calls():
     px = walk(400, 4)
     kis = Kis(DS, px)
     h = ch.extend(None, bars(DS[299:399], px[299:399]), kis)
-    assert list(h) == DS[139:399] and list(h.values()) == px[139:399] and kis.n == 2
+    assert list(h) == DS[399 - ch.KEEP:399] and list(h.values()) == px[399 - ch.KEEP:399] and kis.n == 2
     h2 = ch.extend(h, bars(DS[300:400], px[300:400]), kis)
-    assert kis.n == 2 and list(h2) == DS[140:400] and h2[DS[399]] == px[399]
+    assert kis.n == 2 and list(h2) == DS[400 - ch.KEEP:400] and h2[DS[399]] == px[399]
 
 
 def test_split_rescales_old_closes():
@@ -117,14 +117,14 @@ def test_split_rescales_old_closes():
     h = ch.extend(None, bars(DS[299:399], px[299:399]), Kis(DS, px))
     half = [p / 5 for p in px]                                             # 5 대 1 분할 — 받는 값이 모두 1/5
     h2 = ch.extend(h, bars(DS[300:400], half[300:400]), Kis(DS, half))
-    assert list(h2.values()) == pytest.approx(half[140:400])
+    assert list(h2.values()) == pytest.approx(half[400 - ch.KEEP:400])
 
 
 def test_broken_fetch_is_filled_next_day_and_new_listing_stops():
     px = walk(400, 6)
     short = ch.extend(None, bars(DS[299:399], px[299:399]), Kis(DS, px, fail=True))
     assert len(short) == 100
-    assert len(ch.extend(short, bars(DS[300:400], px[300:400]), Kis(DS, px))) == 260
+    assert len(ch.extend(short, bars(DS[300:400], px[300:400]), Kis(DS, px))) == ch.KEEP
     kis = Kis(DS, px)
     assert len(ch.extend(None, bars(DS[350:400], px[350:400]), kis)) == 50 and kis.n == 0
     assert ch.extend(short, [], kis) == short                              # 오늘 봉을 못 받으면 지난 것을 둔다
