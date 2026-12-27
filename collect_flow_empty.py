@@ -906,6 +906,43 @@ def _clear_dropped(sb, target: str, keep: set, gauge_ok: bool) -> int:
     return len(drop)
 
 
+def _buy_full(sb, day: str) -> bool:
+    """그날 매수대금이 거의 모든 종목에 채워졌나."""
+    def n(q):
+        return q.limit(1).execute().count or 0
+    q = lambda: sb.table('market_data').select('stock_code', count='exact').eq('base_date', day)
+    return n(q().not_.is_('foreign_buy_amt', 'null').not_.is_('pef_buy_amt', 'null')) >= n(q()) * 0.9 > 0
+
+
+def finish_day() -> dict:
+    """다음 날 아침 — 마지막 거래일의 매수대금(사모 · 투신 · 연기금 · 외국인)을 채우고, 그 값으로 그날의
+    공급 컨셉 · 주도 업종 · 매수 목록을 다시 적는다. 이미 끝난 날은 건너뛴다.
+
+    2026-12-24까지는 당일 저녁에 KRX(로그인)에서 받았다. KRX 로그인이 막힌 뒤로 당일 저녁에 투자자 유형별 매수대금을 주는 곳이
+    없다 — KIS FHPTJ04160001은 그날 값을 다음 날부터 준다. 저녁 판정은 하루 전 매수로 나오고 여기서 그날 매수로 바로잡는다.
+    (두 곳의 값은 같다 — 11-10 전 종목 대조: 사모 767 · 투신 781 · 연기금 486종목 전부, 외국인 2,560 / 2,560.)"""
+    import collect_leading
+    from market_close import latest_full_day
+    sb = get_supabase_client()
+    day, _ = latest_full_day(sb)
+    if not day or day >= date.today().isoformat():
+        return {'date': day, 'skip': '장이 끝난 다음 날부터'}
+    newest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data
+    board = sb.table('leading_sectors').select('buy_date').eq('base_date', day).not_.is_('buy_date', 'null').limit(1).execute().data
+    full = _buy_full(sb, day)
+    if full and board and board[0]['buy_date'] >= day:
+        return {'date': day, 'skip': '이미 끝남'}
+    if not full:
+        sync_buy(sb, [c['code'] for c in _active_companies(sb)])
+        if not _buy_full(sb, day):
+            raise RuntimeError(f'{day} 매수대금이 아직 없습니다(KIS)')
+    if newest[0]['base_date'] != day:          # 새 거래일 줄이 생긴 뒤에는 판정이 그 줄에 적힌다 — 저녁 계산에 맡긴다
+        return {'date': day, 'buy': True, 'skip': '새 거래일이 시작돼 판정은 저녁에'}
+    n = run(sync=False)
+    r = collect_leading.run(keep_rs=True)
+    return {'date': day, 'buy': True, 'rows': n, 'info': (r or {}).get('info', {})}
+
+
 def run(dry: bool = False, sync: bool = True) -> int:
     """매일 18:50 — 전종목 수급 정산 후 당일 market_data 행에 빈집 판정을 적는다."""
     sb = get_supabase_client()

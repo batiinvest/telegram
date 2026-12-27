@@ -105,46 +105,50 @@ def _num(v, nd=2):
     return None if math.isnan(v) or math.isinf(v) else round(v, nd)
 
 
-def _krx_fill(px, codes):
-    """야후에서 빠진 날(종목이 상장된 뒤인데 값이 없는 날)을 KRX 그날 전종목 종가로 채운다. 반환: 채운 칸 수."""
+def _close_on(code, days):
+    """그날들의 수정 전 종가 {Timestamp: 값} — KIS 일봉(한 번에 100일까지라 90일 안쪽 묶음으로)."""
     import pandas as pd
-    from collect_active_etf import Krx
+    from managers import kis_auth
 
-    holes = {}
+    out, i = {}, 0
+    while i < len(days):
+        j = i
+        while j + 1 < len(days) and (days[j + 1] - days[i]).days <= 90:
+            j += 1
+        d = kis_auth.call_api(tr_id='FHKST03010100', path='quotations/inquire-daily-itemchartprice', code=code,
+                              extra_params={'FID_INPUT_DATE_1': days[i].strftime('%Y%m%d'), 'FID_INPUT_DATE_2': days[j].strftime('%Y%m%d'),
+                                            'FID_PERIOD_DIV_CODE': 'D', 'FID_ORG_ADJ_PRC': '1'})
+        for r in (d or {}).get('output2') or []:
+            if r.get('stck_bsop_date') and float(r.get('stck_clpr') or 0) > 0:
+                out[pd.Timestamp(r['stck_bsop_date'])] = float(r['stck_clpr'])
+        i = j + 1
+    return out
+
+
+def fill_holes(px, codes):
+    """야후에서 빠진 날(종목이 상장된 뒤인데 값이 없는 날)을 KIS 일봉의 수정 전 종가로 채운다. 반환: 채운 칸 수."""
+    filled = 0
     for n in codes:
         s = px[n]
         fv = s.first_valid_index()
         if fv is None:
             continue
-        for d in s.loc[fv:][s.loc[fv:].isna()].index:
-            holes.setdefault(d, []).append(n)
-    if not holes:
-        return 0
-    krx = Krx()
-    krx.login()
-    num = lambda v: float(v.replace(',', '')) if v not in (None, '', '-') else None
-    filled = 0
-    for d, names in sorted(holes.items()):
-        day = d.strftime('%Y%m%d')
-        etf = {r['ISU_SRT_CD']: num(r.get('TDD_CLSPRC')) for r in (krx.get(
-            'dbms/MDC/STAT/standard/MDCSTAT04301', trdDd=day, share='1', money='1', csvxls_isNo='false').get('output') or [])}
-        stk = {r['ISU_SRT_CD']: num(r.get('TDD_CLSPRC')) for r in (krx.get(
-            'dbms/MDC/STAT/standard/MDCSTAT01501', mktId='ALL', trdDd=day, share='1', money='1', csvxls_isNo='false').get('OutBlock_1') or [])}
-        for n in names:
-            v = (stk if n in STOCK_CODES else etf).get(codes[n])
-            if v:
-                px.loc[d, n] = v
+        days = list(s.loc[fv:][s.loc[fv:].isna()].index)
+        got = _close_on(codes[n], days) if days else {}
+        for d in days:
+            if d in got:
+                px.loc[d, n] = got[d]
                 filled += 1
     return filled
 
 
-def _krx_bench(px, kst):
-    """야후 코스피 지수에 빠진 거래일을 KRX 코스피 지수 종가로 채운다(없는 날이면 줄을 새로 만든다). 반환: (px, 채운 날 수).
+def fill_bench(px, kst):
+    """야후 코스피 지수에 빠진 거래일을 KIS 코스피 지수 종가로 채운다(없는 날이면 줄을 새로 만든다). 반환: (px, 채운 날 수).
     야후는 코스피 지수 · 일부 종목 일봉을 하루 넘게 늦게 올리는 날이 있다(2026-11-18 06시에도 11-17 봉 없음 — 일부 ETF만 있음).
     대상 = 종목 절반 이상은 값이 있는데 코스피만 빈 날 + 야후 마지막 코스피 날 뒤 평일 ~ 마지막 마감일(15:45 전이면 어제).
-    휴장일은 KRX 응답에 없으므로 저절로 빠진다. 종목 칸은 뒤이은 _krx_fill이 그날 KRX 전종목 종가로 채운다."""
+    휴장일은 응답에 없으므로 저절로 빠진다. 종목 칸은 뒤이은 fill_holes가 채운다."""
     import pandas as pd
-    from collect_active_etf import Krx
+    from collect_fear_greed import _fetch_index
 
     b = px[BENCH]
     cover = px.drop(columns=[BENCH]).notna().mean(axis=1)
@@ -157,27 +161,18 @@ def _krx_bench(px, kst):
             need.append(pd.Timestamp(d))
         d += timedelta(days=1)
     need = sorted(set(need))
-    if not need:
-        return px, 0
-    krx = Krx()
-    krx.login()
-    got = {}
-    i = 0
-    while i < len(need):          # KRX는 2년 넘는 기간을 400으로 거절 — 700일 안쪽 묶음으로 나눠 묻는다(10년치 빈 날이 흩어진 경우)
+    got, i = {}, 0
+    while i < len(need):          # 흩어진 빈 날은 60일 안쪽 묶음으로 나눠 묻는다(지수는 한 번에 약 50거래일)
         j = i
-        while j + 1 < len(need) and (need[j + 1] - need[i]).days <= 700:
+        while j + 1 < len(need) and (need[j + 1] - need[i]).days <= 60:
             j += 1
-        r = krx.get('dbms/MDC/STAT/standard/MDCSTAT00301', indIdx='1', indIdx2='001', strtDd=need[i].strftime('%Y%m%d'),
-                    endDd=need[j].strftime('%Y%m%d'), share='2', money='3', csvxls_isNo='false')
-        for x in r.get('output') or []:
-            v = (x.get('CLSPRC_IDX') or '').replace(',', '')
-            if x.get('TRD_DD') and v not in ('', '-'):
-                got[pd.Timestamp(x['TRD_DD'].replace('/', '-'))] = float(v)
+        got.update(_fetch_index('0001', need[i].strftime('%Y%m%d'), need[j].strftime('%Y%m%d')))
         i = j + 1
     n = 0
     for dd in need:
-        if dd in got:
-            px.loc[dd, BENCH] = got[dd]
+        v = got.get(dd.strftime('%Y-%m-%d'))
+        if v:
+            px.loc[dd, BENCH] = v
             n += 1
     return px.sort_index(), n
 
@@ -185,8 +180,8 @@ def _krx_bench(px, kst):
 def fetch_prices(start=DATA_START, now_utc=None, adjust_until=None):
     """야후 종가 → DataFrame(날짜 × 이름 + '코스피').
     · 거래일 = 코스피 종가가 있는 날(원본 엑셀의 DATE). 장 마감(15:45 KST) 전이면 오늘 봉은 버린다.
-    · 야후 코스피가 늦게 올라온 최근 거래일 · 가운데 빈 날은 KRX 지수로 채운다(_krx_bench).
-    · 야후에 빈 날은 KRX 그날 종가로 채운다(2025-09-19 주식 4종목이 비어 있어 52주 신고가가 1년간 막혔던 것).
+    · 야후 코스피가 늦게 올라온 최근 거래일 · 가운데 빈 날은 KIS 지수로 채운다(fill_bench).
+    · 야후에 빈 날은 KIS 일봉 종가로 채운다(2025-09-19 주식 4종목이 비어 있어 52주 신고가가 1년간 막혔던 것).
     · ETF는 분배금을 반영한 수정 종가(분배락일 전 가격 × (1 − 분배금 ÷ 직전 종가)), 주식 4종목 · 코스피는 수정 전 종가 — 원본과 같은 조합.
       adjust_until을 주면 그날까지의 분배금만 반영한다(원본 엑셀 재현 시험용)."""
     import pandas as pd
@@ -206,14 +201,14 @@ def fetch_prices(start=DATA_START, now_utc=None, adjust_until=None):
     px = px.sort_index()
     if len(px) and px.index[-1].date() == kst.date() and (kst.hour, kst.minute) < (15, 45):
         px = px.iloc[:-1]
-    px, nb = _krx_bench(px, kst)
+    px, nb = fill_bench(px, kst)
     if nb:
-        log.info(f'[한국ETF] 야후에 없는 코스피 {nb}일을 KRX 지수로 채움')
+        log.info(f'[한국ETF] 야후에 없는 코스피 {nb}일을 KIS 지수로 채움')
     px = px[px[BENCH].notna()]
     cols = [n for n in UNIVERSE if n in px.columns]
-    filled = _krx_fill(px, {n: UNIVERSE[n].split('.')[0] for n in cols})
+    filled = fill_holes(px, {n: UNIVERSE[n].split('.')[0] for n in cols})
     if filled:
-        log.info(f'[한국ETF] 야후 빈 칸 {filled}개를 KRX 종가로 채움')
+        log.info(f'[한국ETF] 야후 빈 칸 {filled}개를 KIS 종가로 채움')
     # ETF 분배금 반영
     if divs is not None:
         cut = pd.Timestamp(adjust_until) if adjust_until else None

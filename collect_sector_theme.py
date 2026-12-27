@@ -3,7 +3,7 @@ collect_sector_theme.py — 업종 수급 오실레이터(원본 34개 업종) �
 
 [원본] 태린이아빠 Market Dashboard '업종 수급 오실레이터' — 원저자 엑셀 '업종그래프' 시트의 그림 34개(2026-12-22 판).
   업종마다 시가총액 선 + 5일 누적 (외국인+기관) 순매수 ÷ 시가총액의 MACD − 시그널.
-[묶음] 원본 업종은 업종 ETF의 구성종목(KRX PDF)이다. 30개는 그 ETF 그대로, 4개(로봇 · 화장품 · 의료AI · 보안)는 원본이 손댄 목록(FIXED).
+[묶음] 원본 업종은 업종 ETF의 구성종목이다. 30개는 그 ETF 그대로, 4개(로봇 · 화장품 · 의료AI · 보안)는 원본이 손댄 목록(FIXED).
   근거: 원본 「2026.12.22 업종오실레이터」 파일(2026-09-01~12-22, 77거래일)의 업종별 시가총액이 우리 market_data 합계와
   34개 모두 0.01% 안에서 같다(지주사만 하루 0.23%). 9월 엑셀에 있는 10개 업종은 오실레이터도 상관 0.9984~0.9999.
   다른 점: 원본의 목록은 어느 하루(2026-11-02~12-09 사이)에 받은 것이고, 여기는 ETF가 바뀌면 그날 새 목록으로 바꾼다.
@@ -66,35 +66,29 @@ FIXED = {
 
 # ── 구성종목 ──────────────────────────────────────────────────────────────────
 
-def stock_codes(pdf: list) -> list:
-    """KRX PDF 행 → 구성 종목코드(정렬). 현금 · 선물처럼 종목이 아닌 줄은 뺀다."""
-    out = set()
-    for r in pdf:
-        v = (r.get('COMPST_ISU_CD') or r.get('COMPST_ISU_CD2') or '').strip()
-        m = re.match(r'KR7([0-9A-Z]{6})', v)
-        v = m.group(1) if m else v
-        if re.fullmatch(r'\d[0-9A-Z]{5}', v):
-            out.add(v)
-    return sorted(out)
+def stock_codes(comp: dict, last: list | None = None) -> list:
+    """KIS 구성종목 → 종목코드(정렬). 선물처럼 종목이 아닌 줄은 뺀다.
+
+    KIS는 비중이 큰 30종목까지만 준다. 그보다 많은 ETF(에너지화학 · 바이오 · 지주사 · 고배당 · 의료기기 · 코스닥바이오)는
+    앞 목록(last)에 새로 보인 종목만 더한다 — 30위 밖에서 빠진 종목은 알 수 없어 그대로 남는다."""
+    now = {s['code'] for s in comp['stocks'] if re.fullmatch(r'\d[0-9A-Z]{5}', s['code'])}
+    return sorted(now | set(last or [])) if comp['n'] > len(comp['stocks']) else sorted(now)
 
 
-def fetch_comp(day: str) -> tuple:
-    """그날 구성종목 {업종: [코드]}, {업종: ETF 이름} — KRX(로그인). 받지 못한 업종은 빠진다."""
-    from collect_active_etf import Krx
-    krx = Krx()
-    krx.login()
-    etfs, comp, names = krx.etf_list(), {}, {}
+def fetch_comp(last: dict) -> tuple:
+    """지금 구성종목 {업종: [코드]}, {업종: ETF 이름} — KIS. 받지 못한 업종은 빠진다. last = {업종: 앞 목록}.
+
+    2026-12-24 KRX 목록과 대조: 30종목 이하인 24개는 모두 같고, 6개는 KIS가 준 30종목이 KRX 목록 안에 있다."""
+    import kis_etf
+    import kis_master
+    etfs = kis_master.etfs()
+    want = {name: code for name, code in THEMES if name not in FIXED and code in etfs}
     for name, code in THEMES:
-        if name in FIXED:
-            continue
-        if code not in etfs:
-            log.warning(f'[업종수급 34] {name} — KRX ETF 목록에 {code} 없음')
-            continue
-        names[name] = etfs[code]['name']
-        codes = stock_codes(krx.pdf(etfs[code]['isin'], date.fromisoformat(day)))
-        if codes:
-            comp[name] = codes
-    return comp, names
+        if name not in FIXED and code not in etfs:
+            log.warning(f'[업종수급 34] {name} — ETF 목록에 {code} 없음')
+    got = kis_etf.components(list(want.values()))
+    comp = {name: stock_codes(got[code], last.get(name)) for name, code in want.items() if code in got}
+    return {k: v for k, v in comp.items() if v}, {name: etfs[code].name for name, code in want.items()}
 
 
 def add_comp(hist: list, day: str, codes: list) -> list:
@@ -273,7 +267,7 @@ def run(dry: bool = False, days: int = SYNC_DAYS, seed: dict | None = None) -> d
     today = sb.table('fear_greed_daily').select('base_date').order('base_date', desc=True).limit(1).execute().data[0]['base_date']
     err = None
     try:
-        comp, got = fetch_comp(today)
+        comp, got = fetch_comp({n: h[-1][1] for n, h in hist.items() if h})
         names.update(got)
         for name, codes in comp.items():
             hist[name] = add_comp(hist.get(name, []), today, codes)

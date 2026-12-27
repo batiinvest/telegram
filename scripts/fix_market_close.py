@@ -224,14 +224,13 @@ def main(days: list, apply: bool, bars: dict = None):
             path = _backup(f'market_data_returns_{day}', saved[day])
             print(f'  {day} 수익률 {_write(sb, day, rows, patches, cols)}행 고침 (백업 {path})')
 
-    from collect_active_etf import Krx
     import collect_sio
-    krx = Krx()
-    krx.login()
+    from kis_master import index_members
+    members = index_members()
     old = sb.table('sio_daily').select('*').in_('base_date', days).execute().data or []
     print('  SIO 백업:', _backup('sio_daily_close', old))
     for day in sorted(days):
-        new = collect_sio.compute_day(sb, krx, day)
+        new = collect_sio.compute_day(sb, members, day)
         if new:
             sb.table('sio_daily').upsert(new, on_conflict='base_date,grp').execute()
         was = {r['grp']: r['sio'] for r in old if r['base_date'] == day}

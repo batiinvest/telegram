@@ -24,7 +24,7 @@ collect_kr_monthly.py — 국내 월 리밸런싱 V2.7 B안 (업종 ETF Breadth 
 [자료] 업종 ETF 26개 + 코스피의 일별 종가 — 원본 사이트가 올리는 엑셀 '국장데이터(HTS)'와 같은 목록 · 같은 값(분배금 반영 전), 2015-12-30부터.
   · 목록 · 순서는 원본 엑셀(2026-12-22판) 그대로. KODEX K콘텐츠 · 신재생에너지액티브는 원본이 2025-07-23부터만 담고 있어 여기서도 그날부터 쓴다
     (상장일부터 넣으면 V2.7 누적이 9.33배 → 7.31배로 달라진다).
-  · ETF = 야후 종가. 야후에 없는 옛날 46일은 kr_monthly_fill(KRX 공식 종가)로, 그 뒤 빈 날은 그때 KRX에서 채운다. 코스피 = KRX 공식 종가.
+  · ETF = 야후 종가. 야후에 없는 옛날 46일은 kr_monthly_fill(KRX 공식 종가)로, 그 뒤 빈 날은 그때 KIS에서 채운다. 코스피 = KRX 공식 종가.
   · 대조(2026-12-22): 원본 엑셀을 넣으면(--excel) 원본 화면의 성과표 · 연도별 수익률 · 신호와 모두 같다. 자동으로 받은 시세로도 성과표 · 연도별 ·
     Breadth · 순위 · 비중이 같고, F&G 오실레이터 · 60일 변동성의 소수점만 다르다 — 원본 엑셀의 코스피 사흘(2026-10-26 · 10-28 · 12-17)이
     공식 종가와 달라서다(10-28 엑셀 6032.28 ↔ 공식 6012.44). 틀린 값은 따라 하지 않는다.
@@ -139,7 +139,7 @@ def fetch_prices(start=DATA_START, now_utc=None):
     import pandas as pd
     import yfinance as yf
     import kr_monthly_fill as fill
-    from collect_kr_etf_rs import _krx_bench, _krx_fill
+    from collect_kr_etf_rs import fill_bench, fill_holes
 
     code = {n: c for c, n in SECTORS}
     cols = {f'{c}.KS': n for n, c in code.items()} | {'^KS11': BENCH}
@@ -166,20 +166,20 @@ def fetch_prices(start=DATA_START, now_utc=None):
     for n, since in SINCE.items():
         px.loc[px.index < pd.Timestamp(since), n] = float('nan')
 
-    # ② 그 뒤 코스피는 KRX 공식 종가 — 야후는 드물게 거래일을 통째로 빠뜨리거나(2022-01-03) 값이 틀린다(2021-05-06 3160.43 ↔ 공식 3178.74)
+    # ② 그 뒤 코스피는 공식 종가(KIS 지수) — 야후는 드물게 거래일을 통째로 빠뜨리거나(2022-01-03) 값이 틀린다(2021-05-06 3160.43 ↔ 공식 3178.74)
     yahoo = px[BENCH].copy()
     px.loc[px.index > asof, BENCH] = float('nan')
     try:
-        px, _ = _krx_bench(px, kst)
+        px, _ = fill_bench(px, kst)
     except Exception as e:
-        log.warning(f'[국내월간] KRX 코스피 조회 실패 — 야후 값으로 계산: {e}')
-    px[BENCH] = px[BENCH].fillna(yahoo)                        # KRX가 아직 안 올린 날
+        log.warning(f'[국내월간] 코스피 지수 조회 실패(KIS) — 야후 값으로 계산: {e}')
+    px[BENCH] = px[BENCH].fillna(yahoo)                        # KIS에 아직 없는 날
     px = px[px[BENCH].notna()].copy()
 
-    # ③ ETF 빈 칸 → KRX 그날 종가
-    filled = _krx_fill(px, code)
+    # ③ ETF 빈 칸 → KIS 그날 종가
+    filled = fill_holes(px, code)
     if filled:
-        log.info(f'[국내월간] 야후 빈 칸 {filled}개를 KRX 종가로 채움')
+        log.info(f'[국내월간] 야후 빈 칸 {filled}개를 KIS 종가로 채움')
     px = px[px[list(code)].notna().mean(axis=1) >= 0.5]        # ETF 값이 아직 없는 날(코스피만 있는 오늘 줄)은 뺀다
     return px.loc[px.index >= pd.Timestamp(start), [*code, BENCH]].round(2)
 

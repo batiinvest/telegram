@@ -187,7 +187,7 @@ def test_fetch_retries_once(monkeypatch):
             calls.append((bld[-5:], kw.get('inqTp')))
             return {'output': [{'ISU_CD': bld[-5:]}]}
 
-    monkeypatch.setitem(sys.modules, 'collect_active_etf', types.SimpleNamespace(Krx=Krx))
+    monkeypatch.setattr(mw, 'Krx', Krx)
     care, warn, risk = mw.fetch_krx(wait=0)
     assert calls == ['login', 'login', ('22801', '1'), ('23101', None), ('23401', None)]
     assert (care[0]['ISU_CD'], warn[0]['ISU_CD'], risk[0]['ISU_CD']) == ('22801', '23101', '23401')
@@ -199,6 +199,6 @@ def test_fetch_empty_answer_is_a_failure(monkeypatch, empty):
     class Krx:
         def login(self): pass
         def get(self, bld, **kw): return {} if bld == empty else {'output': [{'ISU_CD': '1'}]}
-    monkeypatch.setitem(sys.modules, 'collect_active_etf', types.SimpleNamespace(Krx=Krx))
+    monkeypatch.setattr(mw, 'Krx', Krx)
     with pytest.raises(RuntimeError, match='비어 있음'):
         mw.fetch_krx(wait=0)

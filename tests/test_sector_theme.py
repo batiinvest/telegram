@@ -21,28 +21,24 @@ def test_themes_follow_original_order_and_have_unique_etfs():
     assert names[:3] == ['은행', '보험', '증권'] and names[-2:] == ['코스닥바이오', '보안']
 
 
-def test_fixed_lists_follow_original_and_skip_krx(monkeypatch):
+def test_fixed_lists_follow_original_and_are_not_asked(monkeypatch):
     assert {k: len(v[1]) for k, v in st.FIXED.items()} == {'로봇': 31, '화장품': 17, '의료AI': 21, '보안': 13}
     assert set(st.FIXED) <= {n for n, _ in st.THEMES} and all(cs == sorted(set(cs)) for _, cs in st.FIXED.values())
     assert '005930' not in st.FIXED['로봇'][1] and '000660' in st.FIXED['로봇'][1] and '053800' in st.FIXED['보안'][1]
+    import kis_etf
+    import kis_master
     asked = []
-
-    class Krx:
-        def login(self): pass
-        def etf_list(self): return {c: {'isin': c, 'name': c} for _, c in st.THEMES if c}
-        def pdf(self, isin, day):
-            asked.append(isin)
-            return [{'COMPST_ISU_CD': '005930'}]
-    monkeypatch.setitem(sys.modules, 'collect_active_etf', type(sys)('collect_active_etf'))
-    sys.modules['collect_active_etf'].Krx = Krx
-    comp, _ = st.fetch_comp('2026-12-22')
-    assert len(asked) == len(comp) == 30 and '445290' not in asked and not set(comp) & set(st.FIXED)
+    monkeypatch.setattr(kis_master, 'etfs', lambda: {c: kis_master.Row('KOSPI', c, c, 'EF', '0', False, False, 1) for _, c in st.THEMES if c})
+    monkeypatch.setattr(kis_etf, 'components', lambda codes: asked.extend(codes) or {
+        c: {'n': 1, 'stocks': [{'code': '005930'}]} for c in codes})
+    comp, names = st.fetch_comp({})
+    assert len(asked) == len(comp) == len(names) == 30 and '445290' not in asked and not set(comp) & set(st.FIXED)
 
 
-def test_stock_codes_skips_cash_and_futures():
-    pdf = [{'COMPST_ISU_CD': '005930'}, {'COMPST_ISU_CD': 'KR7000660001'}, {'COMPST_ISU_CD': 'KRD010010001'},
-           {'COMPST_ISU_CD': '', 'COMPST_ISU_CD2': '0126Z0'}, {'COMPST_ISU_CD': None}, {'COMPST_ISU_CD': '005930'}]
-    assert st.stock_codes(pdf) == ['000660', '005930', '0126Z0']
+def test_stock_codes_skips_what_is_not_a_stock_and_keeps_names_beyond_the_top_30():
+    got = {'n': 3, 'stocks': [{'code': c} for c in ('005930', '0126Z0', 'KRD010010001')]}
+    assert st.stock_codes(got) == st.stock_codes(got, ['000660']) == ['005930', '0126Z0']     # 다 받은 ETF는 받은 그대로
+    assert st.stock_codes({**got, 'n': 45}, ['000660', '005930']) == ['000660', '005930', '0126Z0']   # 일부만 온 ETF는 앞 목록에 더함
 
 
 def test_comp_history_keeps_only_changes():
@@ -172,7 +168,7 @@ def world(monkeypatch):
 
 
 def test_changed_composition_redraws_whole_history(world, monkeypatch):
-    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A', 'B']}, {'은행': 'KODEX 은행'}))
+    monkeypatch.setattr(st, 'fetch_comp', lambda last: ({'은행': ['A', 'B']}, {'은행': 'KODEX 은행'}))
     p = st.run()['payload']
     t = p['themes'][0]
     assert p['asof'] == DAYS[-1] == p['comp_day'] and t['hist'][-1] == [DAYS[-1], ['A', 'B']] and len(world.saved) == 1
@@ -216,7 +212,7 @@ def test_older_walks_back_by_kis_pages(monkeypatch):
 
 
 def test_failed_rebase_keeps_previous_list_and_reports(world, monkeypatch):
-    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A', 'B']}, {}))
+    monkeypatch.setattr(st, 'fetch_comp', lambda last: ({'은행': ['A', 'B']}, {}))
     monkeypatch.setattr(st, '_older', lambda *a: (_ for _ in ()).throw(RuntimeError('KIS 응답 없음')))
     with pytest.raises(RuntimeError, match='은행'):
         st.run()
@@ -226,14 +222,14 @@ def test_failed_rebase_keeps_previous_list_and_reports(world, monkeypatch):
 
 
 def test_unchanged_composition_does_not_rebase(world, monkeypatch):
-    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({'은행': ['A']}, {}))
+    monkeypatch.setattr(st, 'fetch_comp', lambda last: ({'은행': ['A']}, {}))
     monkeypatch.setattr(st, 'rebase', lambda *a: pytest.fail('구성이 그대로인데 다시 더함'))
     assert st.run()['payload']['themes'][0]['cap'][0] == 5000
 
 
-def test_run_keeps_going_with_last_composition_when_krx_fails(world, monkeypatch):
-    def boom(day):
-        raise RuntimeError('KRX 로그인 실패')
+def test_run_keeps_going_with_last_composition_when_kis_fails(world, monkeypatch):
+    def boom(last):
+        raise RuntimeError('KIS 응답 없음')
     monkeypatch.setattr(st, 'fetch_comp', boom)
     p = st.run()['payload']
     assert p['asof'] == DAYS[-1] and p['comp_day'] == DAYS[-2] and p['themes'][0]['hist'] == [['2026-01-01', ['A']]]
@@ -245,7 +241,7 @@ def test_run_keeps_going_with_last_composition_when_krx_fails(world, monkeypatch
 
 def test_run_without_any_composition_fails(world, monkeypatch):
     world.prev = None
-    monkeypatch.setattr(st, 'fetch_comp', lambda day: ({}, {}))
+    monkeypatch.setattr(st, 'fetch_comp', lambda last: ({}, {}))
     with pytest.raises(RuntimeError):
         st.run()
     assert not world.saved

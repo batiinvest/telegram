@@ -590,7 +590,20 @@ def _count_stages(sb, board: dict, mid_of: dict, target: str):
         log.warning(f'[주도업종] {target} 빈집 판정이 없어 업종별 빈집·이제 시작 수를 0으로 둡니다')
 
 
-def run(dry: bool = False, rs: bool = True) -> dict:
+def _stored_rs(sb, target: str) -> tuple:
+    """그날 저녁에 적어 둔 상대강도와 매도 조건 재료 → (rs_map, sv_map). 종가가 그대로라 다시 셈해도 같은 값이다."""
+    rs_map, sv_map = {}, {}
+    for r in fetch_all_pages(sb.table('market_data').select('stock_code,lead_flags').eq('base_date', target)
+                             .not_.is_('lead_flags', 'null').order('stock_code')):
+        f = r['lead_flags']
+        rs_map[r['stock_code']] = (f.get('rs'), f.get('rsm'))
+        if f.get('sv') is not None:
+            sv_map[r['stock_code']] = f['sv']
+    return rs_map, sv_map
+
+
+def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
+    """keep_rs = 저녁에 셈한 상대강도를 이어 쓴다(다음 날 아침 매수대금만 새로 들어온 때 — 종목별 KIS 조회 없음)."""
     sb = get_supabase_client()
     log.info('=== [주도업종] 태린이아빠 전략 조건 계산 시작 ===')
     if not dry and not _has_schema(sb):
@@ -678,8 +691,8 @@ def run(dry: bool = False, rs: bool = True) -> dict:
     uni = cap_universe({r['stock_code']: r.get('market_cap') for r in today})
     price_now = {r['stock_code']: r['price'] for r in today if r['price']}
     krx_now = {r['stock_code']: (r['price'], r.get('high_price'), r.get('low_price')) for r in today if r['price']}
-    rs_map, sv_map = {}, {}
-    if rs:
+    rs_map, sv_map = _stored_rs(sb, target) if keep_rs else ({}, {})
+    if rs and not rs_map:
         import close_history
         hist = close_history.load()
         rs_map, sv_map = rs_and_sell([c['code'] for c in companies], price_now, target, krx_now, kospi, hist)

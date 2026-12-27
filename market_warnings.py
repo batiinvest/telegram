@@ -5,18 +5,23 @@
     (2026-11-23~12-22: 투자경고 49건 중 35건, 투자위험 2건 모두 누락 — KIND 목록과 대조).
   - 지정 사유가 없고, 종목 이름이 한 덩어리로 이어져 읽기 어려웠다(2026-12-22 사용자 지적).
 
-[출처] KRX 정보데이터시스템 '투자주의·투자경고·투자위험종목 현황'(화면 20027·20030·20033, 로그인 —
-  collect_active_etf.Krx). 오늘 지정된 종목과 투자주의 지정 사유가 온다. KIND는 서버 IP가 막혀 못 쓴다.
+[출처] KRX 정보데이터시스템 '투자주의·투자경고·투자위험종목 현황'(화면 20027·20030·20033, 로그인).
+  오늘 지정된 종목과 투자주의 지정 사유가 온다. KIND는 서버 IP가 막혀 못 쓴다.
   KRX를 받지 못한 날은 market_data 코드로 대신 만들고, 사유가 빠졌다고 메시지에 적는다.
+  ⚠ 2026-12-25부터 KRX가 회원 정보를 없애 로그인이 막혔다(CD005). 다른 수집은 모두 KIS로 옮겼고(kis_master · kis_etf),
+    지정 사유는 KIS에 없어 이 글만 남았다 — 다시 회원이 될 때까지 사유 없이 나간다.
 
 [사유] 투자주의 = 사유별로 하루만 지정. '투자경고 지정예고'·'투자경고 지정해제'도 투자주의 사유의 하나라
   따로 묶어 보여준다. 이름과 요건은 시장감시위원회 '투자주의종목이란'·'투자경고종목이란' 안내 기준.
 """
 import html
 import logging
+import os
 import time
 from collections import namedtuple
 from datetime import date
+
+import requests
 
 from db_utils import fetch_all_pages
 
@@ -161,9 +166,45 @@ def build_message(day, groups: dict, has_reasons: bool = True) -> str:
     return '\n'.join(out) + '\n\n<blockquote>' + '\n'.join(notes) + '</blockquote>'
 
 
+BASE = 'https://data.krx.co.kr'
+HDR = {'User-Agent': 'Mozilla/5.0', 'X-Requested-With': 'XMLHttpRequest',
+       'Referer': BASE + '/contents/MDC/MDI/mdiLoader/index.cmd?menuId=MDC0201030108'}
+
+
+class Krx:
+    """KRX 정보데이터시스템 로그인 세션."""
+
+    def __init__(self):
+        self.s = requests.Session()
+
+    def login(self):
+        uid, pw = os.environ.get('KRX_ID'), os.environ.get('KRX_PW')
+        if not uid or not pw:
+            raise RuntimeError('.env에 KRX_ID·KRX_PW가 없습니다')
+        self.s.get(BASE + '/contents/MDC/MDI/mdiLoader/index.cmd', headers=HDR, timeout=15)
+        self.s.get(BASE + '/contents/MDC/COMS/client/MDCCOMS001.cmd', headers=HDR, timeout=15)
+        form = {'mbrNm': '', 'telNo': '', 'di': '', 'certType': '', 'mbrId': uid, 'pw': pw}
+        url = BASE + '/contents/MDC/COMS/client/MDCCOMS001D1.cmd'
+        d = self.s.post(url, data=form, headers=HDR, timeout=15).json()
+        if d.get('_error_code') == 'CD011':          # 중복 로그인 → 기존 접속 끊고 들어감
+            d = self.s.post(url, data={**form, 'skipDup': 'Y'}, headers=HDR, timeout=15).json()
+        if d.get('_error_code') != 'CD001':
+            raise RuntimeError(f"KRX 로그인 실패: {d.get('_error_code')} {d.get('_error_message')}")
+
+    def get(self, bld: str, **kw) -> dict:
+        for attempt in range(2):
+            r = self.s.post(BASE + '/comm/bldAttendant/getJsonData.cmd', headers=HDR, timeout=30,
+                            data={'bld': bld, 'locale': 'ko_KR', **kw})
+            if r.status_code == 400 and 'LOGOUT' in r.text and attempt == 0:   # 세션 만료 → 다시 로그인
+                self.login()
+                continue
+            r.raise_for_status()
+            return r.json()
+        return {}
+
+
 def fetch_krx(attempts: int = 2, wait: float = 5) -> tuple:
     """KRX 로그인 → (투자주의, 투자경고, 투자위험) 행. 끝내 실패하면 마지막 예외를 올린다."""
-    from collect_active_etf import Krx
     err = None
     for i in range(attempts):
         if i:

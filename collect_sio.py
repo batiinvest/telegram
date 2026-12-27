@@ -9,7 +9,8 @@
   판정(화면 js/sio.js): ≤ −80% 과매도 · ≥ +80% 과매수 · ≥ +90% 강한 과매수 ·
     과매도 뒤 1~5거래일 안에 +80% 이상 = Bottom 통과.
 
-[자료] 구성종목 = KRX '지수구성종목'(MDCSTAT00601, 날짜 지정, 로그인 — collect_active_etf.Krx).
+[자료] 구성종목 = KIS 종목 마스터의 지수 편입 표시(kis_master.index_members) — 지금 구성만 준다. 지난 날을 채울 때도 지금 구성을 쓴다.
+  2026-12-25까지는 KRX '지수구성종목'(로그인)이었다. KRX 로그인이 막혀 바꿨고, 12-22 ~ 12-24 세 군 9칸이 저장값과 모두 같다.
   시세·거래량 = market_data(price · price_change · volume, 15:45 장 마감 수집).
   원본은 엑셀에 붙여 넣은 구성종목·일별 시세로 계산한다.
 
@@ -24,7 +25,6 @@
 실행: python3 collect_sio.py [--days N] [--dry]
 """
 
-import time
 from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -37,13 +37,11 @@ from db_utils import fetch_all_pages
 
 log = get_logger(__name__)
 
-BLD = 'dbms/MDC/STAT/standard/MDCSTAT00601'
-PAUSE = 0.3
-# (저장 키, 이름, KRX indIdx, indIdx2) — 원본 _SIO_GROUP_ORDER 순서
+# (저장 키 = kis_master.index_members의 키, 이름) — 원본 _SIO_GROUP_ORDER 순서
 GROUPS = [
-    ('k200',   '코스피200',    '1', '028'),
-    ('kq150',  '코스닥150',    '2', '203'),
-    ('klarge', '코스피대형주', '1', '002'),
+    ('k200',   '코스피200'),
+    ('kq150',  '코스닥150'),
+    ('klarge', '코스피대형주'),
 ]
 PROBE = '005930'      # 거래일 목록용 — 늘 시세가 있는 종목
 MIN_COVER = 0.95      # 구성종목 중 그날 시세가 있는 비율이 이보다 낮으면 계산하지 않는다
@@ -103,17 +101,11 @@ def _quotes(sb, day: str, codes: list) -> dict:
     return rec
 
 
-def compute_day(sb, krx, day: str) -> list:
-    """하루치 3개 군 행. 구성종목 응답이 비거나 시세가 모자란 군은 뺀다."""
-    ymd = day.replace('-', '')
-    members = {}
-    for key, _name, a, b in GROUPS:
-        out = krx.get(BLD, indIdx=a, indIdx2=b, trdDd=ymd, money='3', csvxls_isNo='false').get('output') or []
-        time.sleep(PAUSE)
-        members[key] = [(r.get('ISU_SRT_CD') or '').strip().upper() for r in out if r.get('ISU_SRT_CD')]
+def compute_day(sb, members: dict, day: str) -> list:
+    """하루치 3개 군 행. members = kis_master.index_members(). 시세가 모자란 군은 뺀다."""
     rec = _quotes(sb, day, sorted({c for m in members.values() for c in m}))
     rows = []
-    for key, name, _a, _b in GROUPS:
+    for key, name in GROUPS:
         mem = members[key]
         have = sum(1 for c in mem if c in rec)
         if not mem or have < len(mem) * MIN_COVER:
@@ -129,7 +121,7 @@ def compute_day(sb, krx, day: str) -> list:
 
 def run(days: int = None, dry: bool = False) -> dict:
     """최근 거래일 중 빠진 날을 채우고 가장 최근 날은 늘 다시 계산한다."""
-    from collect_active_etf import Krx
+    from kis_master import index_members
 
     sb = get_supabase_client()
     if not dry and not _has_schema(sb):
@@ -151,11 +143,10 @@ def run(days: int = None, dry: bool = False) -> dict:
     intraday = cal[0] == now.date().isoformat() and (now.hour, now.minute) < (15, 55)
     todo = sorted(d for i, d in enumerate(cal) if (i == 0 and not intraday) or (i > 0 and d not in have))
 
-    krx = Krx()
-    krx.login()
+    members = index_members()
     done, total = [], 0
     for day in todo:
-        rows = compute_day(sb, krx, day)
+        rows = compute_day(sb, members, day)
         if not rows:
             continue
         if not dry:
@@ -164,7 +155,7 @@ def run(days: int = None, dry: bool = False) -> dict:
         total += len(rows)
         if day == cal[0] or dry:
             log.info(f'[SIO] {day} ' + ' · '.join(
-                f"{next(n for k, n, _a, _b in GROUPS if k == r['grp'])} {r['sio'] * 100:+.1f}%"
+                f"{dict(GROUPS)[r['grp']]} {r['sio'] * 100:+.1f}%"
                 f"(상승 {r['up_cnt']}·하락 {r['down_cnt']})" for r in rows))
     if cal[0] not in done and not intraday:
         # 가장 최근 거래일을 못 구하면 실패로 알린다 — 지난 날 채움은 그대로 남는다

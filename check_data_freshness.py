@@ -27,7 +27,7 @@ def latest(table, col='base_date'):
 
 # 알려진 미해결 이슈 — 매일 같은 알림이 반복되면 진짜 이상을 가린다.
 # 본문 🚨에서 분리해 하단에 참고로만 싣고, 이것뿐이면 발송 자체를 생략한다.
-# short_selling_history: KRX가 비로그인 다운로드를 전면 차단(LOGOUT) — 수집처 교체 대기.
+# short_selling_history: KIS가 저녁 늦게 올리는 날이 있다 — 20:25 마지막 회차에도 없으면 그 잡이 실패로 알린다.
 KNOWN_TABLES = {'short_selling_history'}
 
 issues = []; known = []; lines = []

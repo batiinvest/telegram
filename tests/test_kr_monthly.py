@@ -31,7 +31,7 @@ def yahoo(monkeypatch):
     close.loc['2022-02-14', [c for c in close if c != '^KS11']] = float('nan')
     for c, listed in (('449450.KS', '2023-01-05'), ('445290.KS', '2022-11-15')):
         close.loc[close.index < listed, c] = float('nan')
-    state = {'close': close, 'splits': close * 0.0, 'krx_down': False, 'holes': None}
+    state = {'close': close, 'splits': close * 0.0, 'index_down': False, 'holes': None}
 
     def download(tickers, **kw):
         assert kw['auto_adjust'] is False                         # 원본 엑셀 = 분배금 반영 전 종가
@@ -39,8 +39,8 @@ def yahoo(monkeypatch):
             [(f, t) for f in ('Close', 'Stock Splits') for t in tickers]]
 
     def bench(px, kst):
-        if state['krx_down']:
-            raise RuntimeError('KRX 로그인 실패')
+        if state['index_down']:
+            raise RuntimeError('KIS 응답 없음')
         need = px.index[(px.index > fill.ASOF) & px[km.BENCH].isna()]
         px.loc[need, km.BENCH] = 5000.0
         return px, len(need)
@@ -51,8 +51,8 @@ def yahoo(monkeypatch):
         return 0
 
     monkeypatch.setitem(sys.modules, 'yfinance', types.SimpleNamespace(download=download))
-    monkeypatch.setattr(etf, '_krx_bench', bench)
-    monkeypatch.setattr(etf, '_krx_fill', fill_holes)
+    monkeypatch.setattr(etf, 'fill_bench', bench)
+    monkeypatch.setattr(etf, 'fill_holes', fill_holes)
     return state
 
 
@@ -88,8 +88,8 @@ def test_kospi_after_the_table_is_official(yahoo):
     assert list(px.loc['2026-12-22':, km.BENCH]) == [3000, 5000, 5000]
 
 
-def test_krx_down_falls_back_to_yahoo(yahoo):
-    yahoo['krx_down'] = True
+def test_index_down_falls_back_to_yahoo(yahoo):
+    yahoo['index_down'] = True
     px = km.fetch_prices('2021-12-01', NIGHT)
     assert list(px.loc['2026-12-22':, km.BENCH]) == [3000, 3000, 3000]
 

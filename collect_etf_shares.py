@@ -9,15 +9,16 @@ collect_etf_shares.py — 한국 ETF 좌수증가 Top30 → market_snapshot(kind
   · 정렬 기준 = 날짜가 6개면 5거래일, 4개 이상이면 3거래일, 아니면 1일. 그 값이 0보다 큰 것만 기준 큰 순(같으면 1일 큰 순)으로
     상위 30개를 고른 뒤 1일 증감률 큰 순으로 다시 놓는다.
   분류 단어표 · 시장대표지수 판별식은 원본 상수를 그대로 옮겼다(ast로 뽑음 — 바뀌면 다시 뽑을 것).
-[자료] KRX 정보데이터시스템 'ETF 전종목 시세'(MDCSTAT04301, 로그인) 날짜별 상장좌수(LIST_SHRS) — 엑셀 대신 최근 6거래일을 직접 받는다.
-  거래일 = fear_greed_daily 날짜(액티브 ETF와 같은 달력 — KRX는 쉬는 날에도 직전 값을 돌려줄 수 있어 응답만으로는 못 가림).
-[돌리는 때] 평일 저녁(KRX 상장좌수는 장 마감 뒤 반영) — 같은 기준일은 덮어쓰고 지난 줄은 10일만 남긴다.
+[자료] KIS 종목 마스터의 상장주식수(kis_master.etfs) — 지금 값만 주므로 날마다 kind='kr_etf_raw'에 쌓아 최근 6거래일로 계산한다.
+  2026-12-24까지는 KRX 'ETF 전종목 시세'(로그인)였다. 로그인이 막혀 바꿨고, 12-24 상위 30개의 좌수가 KRX와 30 / 30 같다.
+  지난 날은 다시 받을 수 없어 쌓은 날이 6일이 될 때까지는 원본 규칙대로 1일(2~3일치) · 3거래일(4~5일치) 기준으로 뽑는다.
+  이어지지 않는 날(하루라도 못 받은 날) 앞은 쓰지 않는다 — '1일'이 이틀 치가 되지 않게.
+[돌리는 때] 평일 저녁 두 번 · 다음 날 아침 한 번. 그날 값인지는 kis_etf.belongs가 가린다. 이미 적은 날은 건너뛴다.
 """
 import argparse
 import json
 import logging
 import re
-import time
 from datetime import date, datetime, timedelta, timezone
 
 from db_client import get_supabase_client
@@ -28,10 +29,10 @@ log = logging.getLogger(__name__)
 TABLE = 'market_snapshot'
 KIND = 'kr_etf_shares'
 KEEP_DAYS = 10
-CAL_TABLE = 'fear_greed_daily'
+RAW = 'kr_etf_raw'             # 날짜별 상장좌수 {코드: [이름, 좌수]}
+KEEP_RAW = 40
 N_DATES = 6                    # 원본: dates = sorted(dates)[-6:]
 TOP = 30
-PAUSE = 0.4
 COLS = ('1일 좌수증감률', '3거래일 좌수증감률', '5거래일 좌수증감률')
 
 # ── 원본 _etfs_* 상수(그대로) ─────────────────────────────────────────────
@@ -147,46 +148,63 @@ def compute(history: list, dates: list) -> dict:
     }
 
 
-def _trading_days(sb, n: int) -> list:
-    rows = sb.table(CAL_TABLE).select('base_date').order('base_date', desc=True).limit(n).execute().data or []
-    return sorted(r['base_date'] for r in rows)
+def fetch_now() -> dict:
+    """지금 상장좌수 {code: [이름, 좌수]} — ETF 전부."""
+    from kis_master import etfs
+    return {c: [r.name, r.shares] for c, r in etfs().items()}
 
 
-def fetch_history(days: list) -> list:
-    """KRX 'ETF 전종목 시세' 날짜별 → [{code: (name, 상장좌수)}]. 한 날이라도 비면 멈춘다(빈 날을 끼워 계산하지 않음)."""
-    from collect_active_etf import Krx
-    krx = Krx()
-    krx.login()
+def unchanged(now: dict, before: dict) -> bool:
+    """두 날에 다 있는 ETF의 좌수가 하나도 안 바뀌었나."""
+    both = now.keys() & before.keys()
+    return all(now[c][1] == before[c][1] for c in both)
+
+
+def joined(days: list, raw: dict) -> list:
+    """days(거래일, 오름차순)의 끝에서부터 빈 날 없이 이어지는 날들."""
     out = []
-    for d in days:
-        rows = krx.get('dbms/MDC/STAT/standard/MDCSTAT04301', trdDd=d.replace('-', ''), share='1', money='1',
-                       csvxls_isNo='false').get('output') or []
-        vals = {}
-        for r in rows:
-            code = (r.get('ISU_SRT_CD') or '').strip().upper()
-            shares = _numeric(r.get('LIST_SHRS'))
-            if not code or code in vals or shares is None or shares <= 0:
-                continue
-            vals[code] = ((r.get('ISU_ABBRV') or '').strip(), shares)
-        if not vals:
-            raise RuntimeError(f'{d}: KRX ETF 상장좌수가 비었습니다')
-        out.append(vals)
-        time.sleep(PAUSE)
+    for d in reversed(days):
+        if d not in raw:
+            break
+        out.insert(0, d)
     return out
 
 
-def run(dry: bool = False) -> dict:
+def _save(sb, kind: str, day: str, payload: dict, keep: int):
+    sb.table(TABLE).upsert({'kind': kind, 'base_date': day, 'payload': payload,
+                            'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
+    prune_snapshot(sb, TABLE, kind, (date.fromisoformat(day) - timedelta(days=keep)).isoformat())
+
+
+def run(dry: bool = False, force: bool = False) -> dict:
+    """force = 지금 받은 값이 마지막 거래일 것임을 사람이 확인했을 때(날짜 가르기를 건너뛴다)."""
+    from kis_etf import belongs, trading_days
+    from market_close import latest_full_day
     sb = get_supabase_client()
-    days = _trading_days(sb, N_DATES)
-    if len(days) < 2:
-        raise RuntimeError('거래일 달력(fear_greed_daily)이 비었습니다')
-    hist = fetch_history(days)
-    p = compute(hist, days)
+    day, _ = latest_full_day(sb)
+    if not day:
+        raise RuntimeError('전 종목 시세가 저장된 거래일을 찾지 못했습니다')
+    days = trading_days(sb, day, N_DATES)
+    raw = {r['base_date']: r['payload']['etf'] for r in sb.table(TABLE).select('base_date,payload').eq('kind', RAW)
+           .lte('base_date', day).order('base_date', desc=True).limit(N_DATES).execute().data or []}
+    if day not in raw:
+        now = fetch_now()
+        last = max(raw, default=None)
+        if not (dry or force) and not belongs(sb, 'ETF좌수', day, bool(last) and unchanged(now, raw[last]), last):
+            return {'date': day, 'waiting': True}
+        raw[day] = now
+        if not dry:
+            _save(sb, RAW, day, {'etf': now}, KEEP_RAW)
+    elif not dry and sb.table(TABLE).select('base_date').eq('kind', KIND).eq('base_date', day).limit(1).execute().data:
+        log.info(f'[ETF좌수] {day} 이미 계산했습니다')
+        return {'date': day, 'done': True}
+    use = joined(days, raw)
+    if len(use) < 2:
+        log.warning(f'[ETF좌수] {day} 앞날의 좌수가 없어 증감을 셈하지 않습니다')
+        return {'date': day, 'waiting': True}
+    p = compute([{c: tuple(v) for c, v in raw[d].items()} for d in use], use)
     if not dry:
-        sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
-                                'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
-        cutoff = (date.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).isoformat()
-        prune_snapshot(sb, TABLE, KIND, cutoff)
+        _save(sb, KIND, p['asof'], p, KEEP_DAYS)
     t = p['table']
     log.info(f"[ETF좌수] {'dry-run ' if dry else ''}{p['asof']} · {p['observations']}일 · ETF {p['n_etf']} · 업종 대상 {p['n_target']}"
              f" · {p['sort_basis']} > 0 {p['n_positive']} → Top{len(t)}" + (f" · 1위 {t[0]['name']} {t[0]['g1']}" if t else ''))
@@ -197,9 +215,10 @@ if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s - %(message)s')
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry', action='store_true', help='쓰지 않고 계산만')
+    ap.add_argument('--force', action='store_true', help='날짜 가르기를 건너뛰고 마지막 거래일 값으로 적는다(사람이 확인한 뒤)')
     ap.add_argument('--dump', help='계산 결과를 이 경로에 JSON으로 저장')
     a = ap.parse_args()
-    r = run(dry=a.dry)
+    r = run(dry=a.dry, force=a.force)
     if a.dump and r.get('payload'):
         with open(a.dump, 'w', encoding='utf-8') as fh:
             json.dump(r['payload'], fh, ensure_ascii=False)

@@ -957,14 +957,21 @@ def job_collect_market_closing():
 
 @_job(holiday=True)
 def job_short_surge():
-    """평일 17:05 — KRX 공매도 비중 수집 + 5거래일 평균의 2배 이상·10억원 이상 종목 텔레그램 알림"""
+    """평일 17:05 · 18:25 · 20:25 — 공매도 비중 수집(KIS) + 5거래일 평균의 2배 이상·10억원 이상 종목 텔레그램 알림.
+    그날 값이 올라온 첫 회차에 저장하고 알린다. 저장한 날은 건너뛰어 두 번 보내지 않는다. 마지막 회차에도 없으면 실패로 알린다."""
     if not _COLLECTOR_OK:
         logging.warning("[공매도급증] 수집 모듈 없음 — 스킵")
         return
     try:
         # 1. 당일 공매도 데이터 수집
-        saved, _ = run_short()
-        logging.info(f"📉 [공매도급증] 수집 완료 {saved}건")
+        state = run_short()
+        if state == 'have':
+            return
+        if state == 'wait':
+            if datetime.datetime.now().hour >= 20:
+                raise RuntimeError("오늘 공매도 값이 KIS에 올라오지 않았습니다")
+            logging.info("📉 [공매도급증] 아직 값이 없어 다음 회차에 다시 받습니다")
+            return
 
         # 2. 급증 탐지
         if not _BRIDGE_OK:
@@ -1035,8 +1042,8 @@ def job_flow_empty():
     ③ 태린이아빠 전략 조건(collect_leading) — 원본 기준 장부 맞추기 · 주도 업종 보드·RS·후보 조건(lead_flags).
     ④ 업종지수 수급 오실레이터(collect_sector_flow) — 원본 업종지수 68개, KIS 호출 없음(③이 맞춘 장부 + DB 합산).
     25~35분 걸려 스레드로 돈다(run_all). 18:40 추정실적(KIS 약 9분)이 끝난 뒤 19:25 재처리
-    전까지 KIS를 쓰는 대량 잡이 없는 구간이다. run_all이 18:42 당일 매수대금·18:40 추정실적의
-    '완료'에 묶어 띄운다(_after) — 두 잡이 늦게 끝난 날엔 그만큼 늦게 시작한다."""
+    전까지 KIS를 쓰는 대량 잡이 없는 구간이다. run_all이 18:40 추정실적의 '완료'에 묶어 띄운다(_after).
+    투자자 유형별 매수대금은 하루 전까지만 있어, 다음 날 아침 job_finish_day가 그날 값으로 다시 적는다."""
     failed = None
     try:
         import collect_flow_empty
@@ -1074,19 +1081,19 @@ def job_flow_empty():
         mark_failed(failed)
 
 
-@_job(holiday=True)
-def job_krx_buy():
-    """평일 18:42 · 20:40 — KRX 당일 투자자별 매수대금(사모·투신·연기금·외국인) → market_data 매수대금 컬럼.
+@_job()
+def job_finish_day():
+    """매일 06:05 · 08:02 — 마지막 거래일의 투자자별 매수대금을 채우고 그날 공급 컨셉 · 주도 업종 · 매수 목록을 다시 적는다.
 
-    KIS는 전일까지만 줘서(18:50 sync_buy) 화면 '일별 수급'과 공급 컨셉이 하루 늦었다. KRX 로그인 세션으로
-    당일분을 먼저 채운다(값이 다른 행만 써서 멱등). 18:42 = 빈집·컨셉 계산(18:50) 앞, 20:40 = 시간외 반영 뒤 한 번 더."""
+    투자자 유형별 매수대금은 다음 날부터 받을 수 있다(KIS). 저녁 18:50 판정은 하루 전 매수로 나오고 여기서 바로잡는다.
+    약 10분(KIS 2,579회). 끝난 날은 바로 건너뛴다 — 주말 · 휴장일 아침에도 돌아야 금요일 값이 토요일에 보인다."""
     try:
-        logging.info("💰 [당일매수대금] collect_krx_buy 실행 시작")
-        import collect_krx_buy
-        r = collect_krx_buy.run()
-        logging.info(f"=== [당일매수대금] 완료: {r['date']} 변경 {r['changed']}행 · 기록 {r['written']}행 ===")
+        logging.info("💰 [하루마무리] collect_flow_empty.finish_day 실행 시작")
+        import collect_flow_empty
+        r = collect_flow_empty.finish_day()
+        logging.info(f"=== [하루마무리] 완료: {r['date']} · {r.get('skip') or r.get('info')} ===")
     except Exception as e:
-        logging.error(f"❌ [당일매수대금] 오류: {e}")
+        logging.error(f"❌ [하루마무리] 오류: {e}")
         mark_failed(e)
 
 
@@ -1094,7 +1101,7 @@ def job_krx_buy():
 def job_sio():
     """평일 16:02 · 18:46 — SIO(코스피200·코스닥150·코스피대형주 시장 내부 강도) → sio_daily.
 
-    구성종목은 KRX(로그인), 시세·거래량은 15:45 전 종목 마감 수집분(market_data). 최근 10거래일 중 빠진 날을
+    구성종목은 KIS 종목 마스터, 시세·거래량은 15:45 전 종목 마감 수집분(market_data). 최근 10거래일 중 빠진 날을
     채우고 오늘은 늘 다시 계산한다(upsert라 멱등). 표가 비어 있으면 남아 있는 날짜 전부(약 4분)."""
     try:
         logging.info("📐 [SIO] collect_sio 실행 시작")
@@ -1495,8 +1502,8 @@ def job_portfolio_nav():
 
 @_job(holiday=True)
 def job_collect_active_etf():
-    """평일 저녁 (19:35) — 액티브 ETF 30개 구성종목(PDF) 일별 저장 (화면 '액티브 ETF' 페이지).
-    KRX 정보데이터시스템(로그인, .env KRX_ID·KRX_PW). 최근 10일 중 빠진 날만 채워 멱등."""
+    """평일 07:05 · 19:35 · 21:20 — 액티브 ETF 30개 구성종목 일별 저장 (화면 '액티브 ETF' 페이지).
+    KIS는 지금 구성만 준다 — 저녁에 아직 앞날 값이면 적지 않고 다음 실행이 이어받는다. 저장한 날은 건너뛴다."""
     try:
         logging.info("📦 [액티브ETF] collect_active_etf 실행 시작")
         import collect_active_etf
@@ -1509,14 +1516,14 @@ def job_collect_active_etf():
 
 @_job(holiday=True)
 def job_kr_etf_shares():
-    """평일 저녁 (19:40) — 한국 ETF 좌수증가 Top30 → market_snapshot(kind='kr_etf_shares') (화면 'ETF 좌수증가').
-    원본 v11.70 run_etf_share_top30과 같은 계산. KRX 'ETF 전종목 시세' 상장좌수 최근 6거래일(로그인). 같은 기준일은 덮어씀."""
+    """평일 07:07 · 19:40 · 21:22 — 한국 ETF 좌수증가 Top30 → market_snapshot(kind='kr_etf_shares') (화면 'ETF 좌수증가').
+    원본 v11.70 run_etf_share_top30과 같은 계산. 상장좌수는 KIS 종목 마스터에서 날마다 쌓은 최근 6거래일. 저장한 날은 건너뛴다."""
     try:
         logging.info("📈 [ETF좌수] collect_etf_shares 실행 시작")
         import collect_etf_shares
         r = collect_etf_shares.run()
         p = r.get('payload') or {}
-        logging.info(f"=== [ETF좌수] 완료: {r.get('date')} · {p.get('sort_basis')} Top{len(p.get('table') or [])} ===")
+        logging.info(f"=== [ETF좌수] 완료: {r.get('date')} · " + (f"{p['sort_basis']} Top{len(p['table'])}" if p else '새로 적은 것 없음') + " ===")
     except Exception as e:
         logging.error(f"❌ [ETF좌수] 오류: {e}")
         mark_failed(e)
@@ -1526,7 +1533,7 @@ def job_kr_etf_shares():
 def job_sector_theme():
     """평일 저녁 — 업종 수급 오실레이터, 원본 34개 업종(짝이 되는 ETF 구성종목 합산) → market_snapshot(kind='sector_theme').
 
-    수급 정산(job_flow_empty) 뒤에 돈다(약 1분: KRX 구성종목 30개 + 최근 45일 다시 더하기 · ETF 구성이 바뀐 날은 지난 합계까지 고쳐 2~3분). 같은 기준일은 덮어쓰고 지난 줄은 20일 남긴다."""
+    수급 정산(job_flow_empty) 뒤에 돈다(약 1분: KIS 구성종목 30개 + 최근 45일 다시 더하기 · ETF 구성이 바뀐 날은 지난 합계까지 고쳐 2~3분). 같은 기준일은 덮어쓰고 지난 줄은 20일 남긴다."""
     try:
         logging.info("🧩 [업종수급 34] collect_sector_theme 실행 시작")
         import collect_sector_theme
@@ -1702,7 +1709,7 @@ _RETRYABLE_JOBS = {
     'job_kr_ktb_yields':            job_kr_ktb_yields,
     'job_flow_empty':               job_flow_empty,
     'job_sector_theme':             job_sector_theme,
-    'job_krx_buy':                  job_krx_buy,
+    'job_finish_day':               job_finish_day,
     'job_sio':                      job_sio,
     'job_us_index':                 job_us_index,
     'job_us_liquidity':             job_us_liquidity,
@@ -1725,8 +1732,7 @@ _RETRYABLE_JOBS = {
     'job_collect_analyst_opinions': job_collect_analyst_opinions,
     'job_collect_credit_balance':   job_collect_credit_balance,
     'job_earnings_stage':           job_earnings_stage,
-    # 공매도: 17:05에 KRX 당일분이 아직 안 올라와 0건이면 실패로 기록된다 → 19:25에 한 번 더.
-    # 알림은 수집 성공 뒤에만 보내므로 실패한 회차를 다시 돌려도 중복 발송이 없다.
+    # 공매도: 알림은 그날 값을 새로 저장한 회차에만 보내므로 실패한 회차를 다시 돌려도 중복 발송이 없다.
     'job_short_surge':              job_short_surge,
 }
 

@@ -1,7 +1,7 @@
 """
 collect_short.py
 ────────────────
-KRX 데이터포털 → 당일 공매도 비중 수집 → short_selling_history 테이블 저장
+KIS 공매도 일별추이 → 당일 공매도 비중 수집 → short_selling_history 테이블 저장
 
 수집 데이터 (종목별, 일별):
   short_ratio  : 당일 공매도 거래 비중 (%) — 당일 전체 거래량 대비 공매도 거래량
@@ -9,21 +9,22 @@ KRX 데이터포털 → 당일 공매도 비중 수집 → short_selling_history
 
 대상: companies.is_monitored=True 종목만 (약 300개)
 
-KRX API (로그인 필요 — .env KRX_ID·KRX_PW, collect_active_etf.Krx 세션):
-  - 시장별(코스피 STK·코스닥 KSQ) 전 종목 하루치 JSON
-  - bld: dbms/MDC/STAT/srt/MDCSTAT30101 (전종목 공매도 거래)
-  - 응답: ISU_CD(종목코드), CVSRTSELL_TRDVOL(공매도거래량), ACC_TRDVOL(거래량), TRDVOL_WT(거래량 대비 비중%)
+[출처] KIS '국내주식 공매도 일별추이'(FHPST04830000), 시장 = UN(거래소 + 대체거래소). 종목마다 한 번, 최근 100거래일까지.
+  2026-12-24까지는 KRX '전종목 공매도 거래'(로그인)였다. KRX가 회원 정보를 없애 로그인이 막혀 바꿨다.
+  12-24 대조(306종목): 공매도 수량은 220종목이 같다. 비중은 KIS가 가운데값 0.33%p 낮다(나누는 거래량의 범위가 다름).
+  그래서 바꾸면서 저장된 지난 날도 KIS 값으로 다시 채웠다(--refill) — 평소 비중(5일 평균)과 오늘을 같은 자로 잰다.
 
 실행:
   python collect_short.py              # 오늘
   python collect_short.py --date 20260510
-  python collect_short.py --backfill 005930 000660  # 특정 종목 과거 데이터 수집
+  python collect_short.py --refill 80  # 모니터링 종목의 최근 80일(달력일)을 다시 채우기
 """
 
 import html
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from logger_config import get_logger
 from collect_utils import batch_upsert, fetch_all_pages
 log = get_logger(__name__)
@@ -51,60 +52,41 @@ def _last_business_day(d: date) -> str:
     return d.strftime("%Y%m%d")
 
 
-def _business_days_before(d: date, n: int) -> list[str]:
-    """
-    d 기준 과거 n거래일 날짜 리스트 반환 (주말 제외, d 포함).
-    단순히 주말만 제외 (공휴일은 KRX 응답이 비어있으면 스킵).
-    """
-    result = []
-    cur = d
-    while len(result) < n:
-        if cur.weekday() < 5:  # 월~금
-            result.append(cur.strftime("%Y%m%d"))
-        cur -= timedelta(days=1)
-    return result
+PROBE = "005930"      # 공매도가 없는 날이 없는 종목 — 그날 값이 올라왔는지 여기서 먼저 본다
+BACK_DAYS = 14        # 날마다 함께 다시 적는 지난 날(달력일) — 뒤에 고쳐진 값 반영
 
 
-def _krx_session():
-    """KRX 정보데이터시스템 로그인 세션(collect_active_etf와 같은 계정·방식)."""
-    from collect_active_etf import Krx
-    krx = Krx()
-    krx.login()
-    return krx
+def fetch_short_selling(codes: list[str], start: str, end: str, tries: int = 3) -> list[dict]:
+    """종목들의 start~end(YYYYMMDD) 공매도 → [{'stock_code', 'base_date'(YYYY-MM-DD), 'short_ratio', 'short_volume'}, ...]
+    거래가 없던 날은 뺀다."""
+    from managers import kis_auth
 
+    def one(code):
+        for i in range(tries):
+            d = kis_auth.call_api(tr_id="FHPST04830000", path="quotations/daily-short-sale", code=code,
+                                  extra_params={"FID_COND_MRKT_DIV_CODE": "UN",
+                                                "FID_INPUT_DATE_1": start, "FID_INPUT_DATE_2": end})
+            if d is not None:
+                return code, d.get("output2") or []
+            time.sleep(0.5 * (i + 1))
+        return code, None
 
-def fetch_short_selling(trd_date: str, krx=None) -> list[dict]:
-    """
-    KRX '전종목 공매도 거래' 하루치 — 코스피(STK)·코스닥(KSQ) 각각 JSON 1회.
-    bld: dbms/MDC/STAT/srt/MDCSTAT30101
-
-    [2026-10-27 교체] 예전엔 비로그인 OTP → 엑셀 다운로드였는데, KRX가 로그인을 요구하면서
-    OTP가 'LOGOUT'·다운로드가 에러 페이지로 와서 'Excel 파싱 실패: File is not a zip file'로
-    2026-06-12부터 수집이 0건이었다(잡은 성공으로 기록돼 4개월 넘게 몰랐다).
-    로그인 세션(.env KRX_ID·KRX_PW)으로 받고, 통계 경로도 standard → srt로 옮겨졌다.
-
-    반환:
-        [{'stock_code': str, 'short_ratio': float(거래량 대비 %), 'short_volume': int}, ...]
-        데이터 없음(휴장일 등): []
-    """
-    krx = krx or _krx_session()
-    results = []
-    for mkt in ("STK", "KSQ"):
-        d = krx.get("dbms/MDC/STAT/srt/MDCSTAT30101", searchType="1", mktId=mkt, trdDd=trd_date,
-                    inqCond="STMFRTSCIFDRFS", share="1", money="1", csvxls_isNo="false")
-        for r in d.get("OutBlock_1") or []:
-            code = (r.get("ISU_CD") or "").strip()
-            try:
-                ratio = float(str(r.get("TRDVOL_WT") or "").replace(",", ""))
-                volume = int(str(r.get("CVSRTSELL_TRDVOL") or "0").replace(",", ""))
-                traded = int(str(r.get("ACC_TRDVOL") or "0").replace(",", ""))
-            except ValueError:
-                continue
-            if code and traded:          # 거래 없는 날(휴장일 등)은 전부 0으로 온다
-                results.append({"stock_code": code, "short_ratio": ratio, "short_volume": volume})
-        time.sleep(0.5)
-    log.debug(f"📉 [공매도] {trd_date}: {len(results)}개 종목")
-    return results
+    out, failed = [], 0
+    with ThreadPoolExecutor(3) as ex:
+        for code, rows in ex.map(one, codes):
+            failed += rows is None
+            for r in rows or []:
+                day = r.get("stck_bsop_date") or ""      # 빈 줄이 섞여 온다
+                try:
+                    ratio, volume, traded = float(r["ssts_vol_rlim"]), int(r["ssts_cntg_qty"]), int(r["acml_vol"])
+                except (KeyError, ValueError):
+                    continue
+                if len(day) == 8 and traded:
+                    out.append({"stock_code": code, "base_date": f"{day[:4]}-{day[4:6]}-{day[6:]}",
+                                "short_ratio": ratio, "short_volume": volume})
+    if failed:
+        log.warning(f"⚠️ [공매도] KIS 응답 없음 {failed}종목")
+    return out
 
 
 def _get_monitored_codes(sb) -> set:
@@ -122,140 +104,56 @@ def _upsert_batch(sb, records: list[dict]) -> int:
     return batch_upsert(sb, "short_selling_history", records, "stock_code,base_date", chunk=200)
 
 
-def run(trd_date: str = None) -> tuple[int, int]:
+def is_ready(rows: list[dict], day: str) -> bool:
+    """day의 값이 다 올라왔나 — 공매도가 있는 종목 수가 바로 앞 거래일의 절반은 되어야 한다(빈 줄 · 일부만 온 때를 거른다)."""
+    n = {}
+    for r in rows:
+        n[r["base_date"]] = n.get(r["base_date"], 0) + (r["short_volume"] > 0)
+    prev = [n[d] for d in sorted(n) if d < day and n[d]]
+    return n.get(day, 0) > 0 and (not prev or n[day] >= prev[-1] / 2)
+
+
+def run(trd_date: str = None) -> str:
     """
-    당일 공매도 비중 수집 → short_selling_history upsert.
-    모니터링 종목만 필터링해서 저장.
+    당일 공매도 비중 수집 → short_selling_history upsert (모니터링 종목).
 
-    Returns: (saved, skipped)
+    Returns: 'saved' 새로 저장 · 'have' 이미 저장돼 있음 · 'wait' KIS에 아직 그날 값이 없음
     """
-    if not SB_URL or not SB_SERVICE_KEY:
-        log.error("SB_URL, SB_SERVICE_KEY 환경변수 필요")
-        return 0, 0
-
-    if not trd_date:
-        trd_date = _last_business_day(date.today())
-
-    log.info(f"📉 [공매도] 당일 수집 시작 — {trd_date}")
-
+    trd_date = (trd_date or _last_business_day(date.today())).replace("-", "")
+    day = f"{trd_date[:4]}-{trd_date[4:6]}-{trd_date[6:]}"
     sb = get_supabase_client()
-    monitored = _get_monitored_codes(sb)
-    if not monitored:
-        log.warning("⚠️ [공매도] 모니터링 종목 없음")
-        return 0, 0
+    codes = sorted(_get_monitored_codes(sb))
+    if not codes:
+        raise RuntimeError("[공매도] 모니터링 종목이 없습니다")
+    n = sb.table("short_selling_history").select("stock_code", count="exact").eq("base_date", day).limit(1).execute().count or 0
+    if n >= len(codes) * 0.9:
+        log.info(f"📉 [공매도] {day} 이미 저장했습니다({n}종목)")
+        return "have"
 
-    log.info(f"📉 [공매도] 모니터링 종목: {len(monitored)}개")
-
-    all_records = fetch_short_selling(trd_date)
-    if not all_records:
-        # 잡은 휴장일 가드(@_job holiday)라 여기 오면 영업일 — 0건은 장애로 올린다.
-        # 예전엔 0을 돌려줘 '급증 종목 없음'으로만 보였고, 4개월간 수집 0건을 몰랐다.
-        raise RuntimeError(f"[공매도] {trd_date} 수집 0건 — KRX 응답 없음(로그인·경로 확인)")
-
-    # 모니터링 종목만 필터
-    to_save = [
-        {
-            "stock_code": r["stock_code"],
-            "base_date":  trd_date,
-            "short_ratio":  r["short_ratio"],
-            "short_volume": r["short_volume"],
-        }
-        for r in all_records
-        if r["stock_code"] in monitored
-    ]
-    skipped = len(all_records) - len(to_save)
-
-    saved = _upsert_batch(sb, to_save)
-    log.info(f"📉 [공매도] 완료 — 저장 {saved}개 / 비모니터링 스킵 {skipped}개")
-    return saved, skipped
+    probe = fetch_short_selling([PROBE], trd_date, trd_date)
+    if not probe or not probe[0]["short_volume"]:
+        log.info(f"📉 [공매도] {day} KIS에 아직 값이 없습니다")
+        return "wait"
+    since = (date.fromisoformat(day) - timedelta(days=BACK_DAYS)).strftime("%Y%m%d")
+    rows = fetch_short_selling(codes, since, trd_date)
+    if not is_ready(rows, day):
+        log.info(f"📉 [공매도] {day} KIS에 일부 종목만 올라왔습니다")
+        return "wait"
+    # 그날 줄을 맨 뒤에 — 도중에 끊기면 '이미 저장'으로 보지 않고 다음 실행이 다시 받는다
+    rows.sort(key=lambda r: r["base_date"])
+    saved = _upsert_batch(sb, rows)
+    log.info(f"📉 [공매도] 완료 — {day} {sum(r['base_date'] == day for r in rows)}종목 (지난 날 포함 {saved}행)")
+    return "saved"
 
 
-def backfill(stock_codes: list[str], days: int = 252) -> int:
-    """
-    신규 모니터링 종목의 과거 공매도 데이터 백필.
-    최대 days 거래일 (기본 252일 ≈ 1년) 소급 수집.
-
-    KRX는 전체 종목을 날짜별로 한 번에 내려주므로,
-    날짜별로 1회 요청 → 해당 종목만 필터링해서 저장.
-    요청 간 0.5초 대기 (KRX rate limit 준수).
-
-    Returns: 총 저장 건수
-    """
-    if not SB_URL or not SB_SERVICE_KEY:
-        log.error("SB_URL, SB_SERVICE_KEY 환경변수 필요")
-        return 0
-
-    if not stock_codes:
-        return 0
-
-    target_set = set(stock_codes)
+def refill(days: int) -> int:
+    """모니터링 종목의 최근 days일(달력일)을 KIS 값으로 다시 채운다(한 종목에 100거래일까지). 반환: 저장 행 수."""
     sb = get_supabase_client()
-
-    # 이미 데이터가 있는 (stock_code, base_date) 제외
-    existing = set()
-    if len(stock_codes) <= 50:  # 소수 종목이면 미리 조회해서 중복 방지
-        try:
-            res = sb.table("short_selling_history") \
-                    .select("stock_code,base_date") \
-                    .in_("stock_code", stock_codes) \
-                    .execute()
-            for r in (res.data or []):
-                existing.add((r["stock_code"], r["base_date"]))
-        except Exception:
-            pass
-
-    dates = _business_days_before(date.today(), days)
-    log.info(
-        f"📉 [공매도 백필] {len(stock_codes)}개 종목 × 최대 {len(dates)}거래일 "
-        f"({dates[-1]} ~ {dates[0]})"
-    )
-
-    total_saved = 0
-    empty_streak = 0  # 연속 빈 응답 (공휴일 연속 등) 카운트
-    krx = _krx_session()   # 날짜마다 로그인하지 않도록 한 번만
-
-    for i, trd_date in enumerate(dates):
-        # 이 날짜에 모든 대상 종목의 데이터가 이미 있으면 스킵
-        if all((code, trd_date) in existing for code in stock_codes):
-            log.debug(f"  {trd_date}: 전체 기존 데이터 존재 — 스킵")
-            continue
-
-        all_records = fetch_short_selling(trd_date, krx)
-
-        if not all_records:
-            empty_streak += 1
-            # 연속 5일 빈 응답이면 KRX 서버 문제 또는 데이터 없는 구간
-            if empty_streak >= 5:
-                log.warning(f"⚠️ [공매도 백필] {trd_date} 연속 빈 응답 {empty_streak}회 — 중단")
-                break
-            time.sleep(0.5)
-            continue
-
-        empty_streak = 0
-
-        to_save = [
-            {
-                "stock_code": r["stock_code"],
-                "base_date":  trd_date,
-                "short_ratio":  r["short_ratio"],
-                "short_volume": r["short_volume"],
-            }
-            for r in all_records
-            if r["stock_code"] in target_set
-            and (r["stock_code"], trd_date) not in existing
-        ]
-
-        if to_save:
-            saved = _upsert_batch(sb, to_save)
-            total_saved += saved
-            log.info(f"  {trd_date}: {saved}건 저장 ({i+1}/{len(dates)})")
-        else:
-            log.debug(f"  {trd_date}: 대상 종목 데이터 없음")
-
-        time.sleep(0.5)  # KRX rate limit
-
-    log.info(f"📉 [공매도 백필] 완료 — 총 {total_saved}건 저장")
-    return total_saved
+    today = date.today()
+    rows = fetch_short_selling(sorted(_get_monitored_codes(sb)), (today - timedelta(days=days)).strftime("%Y%m%d"), today.strftime("%Y%m%d"))
+    saved = _upsert_batch(sb, rows)
+    log.info(f"📉 [공매도] 다시 채움 — {len({r['base_date'] for r in rows})}일 · {saved}행")
+    return saved
 
 
 MIN_SHORT_WON = 1_000_000_000   # 급증 알림에 싣는 최소 공매도 금액(10억원) — 최근 10거래일 하루 5~18종목
@@ -379,16 +277,14 @@ def format_surge_msg(surges: list[dict], n_days: int = 5, multiplier: float = 2.
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="KRX 공매도 거래 비중 수집")
+    parser = argparse.ArgumentParser(description="KIS 공매도 거래 비중 수집")
     parser.add_argument("--date", type=str, default=None,
                         help="조회일 YYYYMMDD (기본: 오늘 또는 직전 거래일)")
-    parser.add_argument("--backfill", nargs="+", metavar="CODE",
-                        help="과거 데이터 백필할 종목코드 (예: 005930 000660)")
-    parser.add_argument("--days", type=int, default=252,
-                        help="백필 거래일 수 (기본: 252일)")
+    parser.add_argument("--refill", type=int, metavar="DAYS",
+                        help="모니터링 종목의 최근 DAYS일(달력일)을 다시 채우기")
     args = parser.parse_args()
 
-    if args.backfill:
-        backfill(args.backfill, days=args.days)
+    if args.refill:
+        refill(args.refill)
     else:
-        run(trd_date=args.date)
+        print(run(trd_date=args.date))

@@ -55,7 +55,7 @@ from jobs_collect import (
     job_collect_new_high, job_collect_us_etf, job_collect_market,
     job_collect_market_closing, job_short_surge, job_collect_investor_trend,
     job_collect_investor_trend_ranked,
-    job_flow_empty, job_sector_theme, job_krx_buy, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow, job_schedule,
+    job_flow_empty, job_sector_theme, job_finish_day, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow, job_schedule,
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
     job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
@@ -235,13 +235,17 @@ def run_scheduler():
     schedule.every().day.at("17:20").do(job_collect_new_high)          # 신고가 종목 수집 (장마감 확정 수집 17:00 이후 — market_data 기준)
     schedule.every().day.at("16:45").do(job_collect_investor_trend)    # 종목별 외국인·기관 순매수 확정 (sector_summary 전)
     schedule.every().day.at("18:15").do(job_collect_investor_trend_ranked)  # 수급 확정 정산 + 거래대금 상위 종목 확장 (18:30 브리핑 Top3를 시장 전체 기준으로)
-    schedule.every().day.at("17:05").do(job_short_surge)               # 공매도 수집 + 5일 평균 대비 2배 급증 알림
+    schedule.every().day.at("17:05").do(job_short_surge)               # 공매도 수집 + 5일 평균 대비 2배 급증 알림 — KIS에 그날 값이 올라온 회차에 한 번
+    for _at in ("18:25", "20:25"):
+        schedule.every().day.at(_at).do(_threaded(job_short_surge))    # 〃 17:05에 아직 없던 날
     schedule.every().day.at("17:15").do(job_sector_summary)            # 산업별 일별 요약 집계
     schedule.every().day.at("19:45").do(job_sector_summary)            # 산업집계 재계산 (19:30 수급 확정 후 — 당일 최종 반영)
     schedule.every().day.at("19:00").do(_threaded(job_disclosure_digest))  # 오늘 주요·긴급 공시 다이제스트 → 메인 채널
     schedule.every().day.at("19:25").do(job_retry_failed)              # 실패 잡 자동 재처리 (job_runs 기반, 멱등 잡만)
-    schedule.every().day.at("19:35").do(_threaded(job_collect_active_etf))  # 액티브 ETF 구성종목(KRX PDF, 로그인) — 빠진 날 채움
-    schedule.every().day.at("19:40").do(_threaded(job_kr_etf_shares))  # 한국 ETF 좌수증가 Top30(KRX 상장좌수 최근 6거래일, 원본 v11.70)
+    for _at in ("19:35", "21:20", "07:05"):
+        schedule.every().day.at(_at).do(_threaded(job_collect_active_etf))  # 액티브 ETF 구성종목(KIS, 지금 구성만) — 저장한 날은 건너뜀, 아직 앞날 값이면 다음 회차
+    for _at in ("19:40", "21:22", "07:07"):
+        schedule.every().day.at(_at).do(_threaded(job_kr_etf_shares))  # 한국 ETF 좌수증가 Top30(KIS 종목 마스터 상장좌수, 원본 v11.70) — 〃
     schedule.every().day.at("17:30").do(job_leading_stocks)            # 주도주 탐색기 스코어 계산
     schedule.every().day.at("18:20").do(job_collect_investor_market)   # KIS 시장별 투자자매매동향 (장마감 확정 후, 시황 카드)
     schedule.every().day.at("18:22").do(job_collect_fear_greed)        # 한국 피어앤그리드 원재료 (옵션 풋/콜은 당일 값만 → 거래일 저녁 필수)
@@ -265,12 +269,12 @@ def run_scheduler():
     schedule.every().day.at("19:10").do(_threaded(_after(job_industry_summary, (job_daily_summary, "18:55"))))  # 산업별 마감 브리핑 → 산업 채팅방 — 종목 요약이 끝난 뒤
     schedule.every().day.at("18:35").do(_threaded(job_collect_analyst_opinions))  # 투자의견 (장후)
     schedule.every().day.at("18:40").do(_threaded(job_collect_estimates))  # 종목추정실적 (미래 매출/영업이익 + 상향감지) — KIS 약 9분
-    schedule.every().day.at("18:50").do(_threaded(_after(job_flow_empty, (job_krx_buy, "18:42"), (job_collect_estimates, "18:40"), timeout_min=20)))  # 전종목 수급 정산(30일)+빈집 판정 — 25~35분. 당일 매수대금·추정실적(KIS)이 끝난 뒤
+    schedule.every().day.at("18:50").do(_threaded(_after(job_flow_empty, (job_collect_estimates, "18:40"), timeout_min=20)))  # 전종목 수급 정산(30일)+빈집 판정 — 25~35분. 추정실적(KIS)이 끝난 뒤
     schedule.every().day.at("19:12").do(_threaded(_after(job_sector_theme, (job_flow_empty, "18:50"))))  # 업종 수급 34개(원본 묶음 = ETF 구성종목) — 수급 정산이 끝난 뒤, 약 1분
     _after_close("16:02", _threaded(job_sio))  # SIO 과매도·과매수(코스피200·코스닥150·코스피대형주) — 15:45 전 종목 마감 수집(~15:55) 뒤
     schedule.every().day.at("18:46").do(_threaded(job_sio))  # 한 번 더 — 수집값이 고쳐졌으면 반영(upsert)
-    schedule.every().day.at("18:42").do(_threaded(job_krx_buy))  # KRX 당일 투자자별 매수대금 → market_data (18:50 컨셉 계산 앞, 약 10초)
-    schedule.every().day.at("20:40").do(_threaded(job_krx_buy))  # 한 번 더 — 시간외·대량매매 반영 뒤 값 (다른 행만 씀)
+    schedule.every().day.at("06:05").do(_threaded(job_finish_day))  # 마지막 거래일의 투자자별 매수대금 → 공급 컨셉·주도 업종·매수 목록 다시(약 10분) — 다음 날부터 받을 수 있다
+    schedule.every().day.at("08:02").do(_threaded(job_finish_day))  # 한 번 더 — 06:05에 못 끝낸 날만(끝난 날은 바로 건너뜀)
     schedule.every().day.at("06:50").do(_threaded(job_us_index))  # 미국 지수·ETF 종가 → 미국 위험신호·피어앤그리드 원재료 (06:35 US ETF 수집 뒤, 약 5초)
     schedule.every().day.at("08:10").do(_threaded(job_us_index))  # 한 번 더 — 야후 값이 늦게 굳은 날 (다른 날만 씀)
     schedule.every().day.at("07:10").do(_threaded(job_us_liquidity))  # 미국 유동성 체크(FRED 15종, 약 15초) — 금리 갱신(미국 16:15) 뒤
