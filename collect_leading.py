@@ -649,6 +649,12 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
     except Exception as e:
         log.warning(f'[주도업종] 원본 기준 장부를 못 맞춰 우리 명단만으로 업종 거래대금을 계산합니다: {e}')
     interest = sector_interest(rows + out_rows, mid_all, target)
+    # 종목별 거래대금 변화(원본 '거래비중') — 같은 행으로 셈한다. 스팩 · 리츠는 원본 종목 목록에 없어 넣지 않는다
+    try:
+        import trading_change
+        trading_change.run(sb, rows, target, dry)
+    except Exception as e:
+        log.warning(f'[주도업종] 거래대금 변화 표를 적지 못했습니다: {e}')
     lists = buy_lists_by_day(rows, target)
     buys = buy_ranks(lists, mid_of)
     kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)

@@ -174,3 +174,25 @@ def test_stock_tables_are_the_original():
         assert st.pairs(px) == v['pair'], k
         al = {r[0]: r[1:] for r in st.alignment(px)}
         assert al.keys() == v['align'].keys() and all(al[c][:2] == a[:2] and abs(al[c][2] - a[2]) <= .0051 for c, a in v['align'].items()), k
+
+
+# ── 종목별 거래대금 변화 (정답지 = 같은 폴더의 trading_change.json.gz) ─────────────────────
+TC = os.path.join(os.path.dirname(HERE), 'trading_change.json.gz')
+
+
+@pytest.mark.skipif(not os.path.exists(TC), reason='거래대금 변화 정답지가 이 컴퓨터에 없음')
+def test_trading_change_is_the_original():
+    """원본 「거래비중」에 저장된 네 칸(2026-09-28)과 모든 종목이 같다 — 오늘 거래대금은 원본이 쓴 그날 저녁 값."""
+    import trading_change as tc
+    with gzip.open(TC, 'rt', encoding='utf-8') as f:
+        q = json.load(f)
+    cols = ('stock_code', 'base_date', 'trading_value', 'market_cap', 'pef_buy_amt', 'trust_buy_amt', 'pension_buy_amt')
+    p = tc.compute([dict(zip(cols, r)) for r in q['rows']], q['target'], top=10000)
+    got = {r[0]: r[1:5] for r in p['rows']}
+    assert p['buy_date'] == '2026-09-23' and got.keys() == q['answers'].keys() and len(got) >= 687
+    # 큰 종목은 확정값과 원본의 끝자리가 조금 다르다 — 견준 금액의 0.5% 또는 5천만원 안
+    size = {r[0]: r[2] / 1e8 for r in q['rows'] if r[1] == q['target']}
+    for c, a in q['answers'].items():
+        assert all(abs(g - x) <= max(.5, .005 * size[c]) for g, x in zip(got[c], a)), (c, got[c], a)
+    top = lambda v: sorted(v, key=lambda c: -v[c][0])[:50]                                      # noqa: E731
+    assert top(got) == top(q['answers'])
