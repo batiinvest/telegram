@@ -193,3 +193,22 @@ def test_plain_http_error_still_retries(api):
     with pytest.raises(requests.HTTPError):
         api.items('nat', hsSgn='0402')
     assert len(api.s.calls) == 3
+
+
+def test_part_until_month():
+    flow, parts = ce.EI.parse_spec('854430#인천 연수구 + 8536#부산 강서구~2024-07 + 8504@US')
+    assert flow == 'exp' and parts == [{'hs': '854430', 'cn': '', 'rg': '인천 연수구'},
+                     {'hs': '8536', 'cn': '', 'rg': '부산 강서구', 'to': '2024-07'},
+                     {'hs': '8504', 'cn': 'US', 'rg': ''}]
+
+
+def test_sums_follow_original():
+    """원본 합계 식 그대로(2026-12-28 사용자 결정) — 이상해 보여도 고치지 않는다."""
+    it = {i['id']: i for i in ce.EI.items()}
+    f177 = {(p['hs'], p['rg'], p.get('to')) for p in it['f177']['parts']}
+    assert f177 == {('854430', '인천 연수구', None), ('854430', '인천 남동구', None), ('854430', '경기 화성시', None),
+                    ('8536', '부산 강서구', '2024-07')}
+    f074 = it['f074']['parts']
+    assert all(p.get('to') == ('2024-07' if p['hs'] in ('8536', '8538') else None) for p in f074)
+    assert sum('to' in p for p in f074) == 8
+    assert [i for i, x in it.items() if any('to' in p for p in x['parts'])] == ['f074', 'f177']
