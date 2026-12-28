@@ -22,6 +22,7 @@ sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))
 
 import argparse
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -38,6 +39,7 @@ from db_utils import fetch_all_pages
 
 URL = "https://opendart.fss.or.kr/api/fnlttSinglAcntAll.json"
 KEY = ("corp_code", "bsns_year", "quarter", "fs_div")
+_LOCAL = threading.local()
 
 
 def convert(parent, total, stored, ccy):
@@ -76,12 +78,19 @@ def targets(sb, period, codes):
     return [r for k, r in latest.values() if k[2] or bad_total(r)]
 
 
+def session():
+    """스레드마다 접속 하나를 이어 쓴다 — 요청마다 새로 맺으면 서버 CPU가 대부분 거기에 든다."""
+    if not hasattr(_LOCAL, "s"):
+        _LOCAL.s = requests.Session()
+    return _LOCAL.s
+
+
 def one(r):
     p = dict(crtfc_key=CF.DART_API_KEY, corp_code=r["corp_code"], bsns_year=r["bsns_year"],
              reprt_code=CF.QUARTER_REPORT[r["quarter"]][0], fs_div=r["fs_div"])
     for i in range(3):
         try:
-            j = requests.get(URL, params=p, timeout=20).json()
+            j = session().get(URL, params=p, timeout=20).json()
             break
         except Exception as e:   # 오류 글에 주소(키)가 들어 있어 종류만 적는다
             if i == 2:
@@ -117,7 +126,7 @@ def fetch(sb, path, period, codes):
     todo = [r for r in targets(sb, period, codes) if r["stock_code"] not in done]
     print(f"받을 것 {len(todo)} · 이미 받음 {len(done)}", flush=True)
     n = ok = 0
-    with open(path, "a", encoding="utf-8") as f, ThreadPoolExecutor(3) as ex:
+    with open(path, "a", encoding="utf-8") as f, ThreadPoolExecutor(4) as ex:
         for r in ex.map(one, todo):
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
             n += 1
