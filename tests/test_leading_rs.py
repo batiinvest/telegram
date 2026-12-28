@@ -48,7 +48,7 @@ def original(px, ks):
     return round(100 * (1 / (1 + math.exp(-raw / 12))), 2), raw
 
 
-@pytest.mark.parametrize('n', [300, 251, 250, 249, 130, 119, 63])          # 짧으면 잴 수 있는 기간만 평균한다
+@pytest.mark.parametrize('n', [300, 251, 250, 249, 130, 119, 63, 62, 60])          # 짧으면 잴 수 있는 기간만 평균한다
 def test_same_as_original_formula(n):
     px, ks = wave(n, 50000, .2, 9), wave(n, 5200, .05, 14)
     assert cl.stock_rs(closes_of(px), closes_of(ks), T) == original(px, ks)
@@ -60,13 +60,13 @@ def test_moves_with_kospi_is_50():
     assert round(12 * math.log(70 / 30), 1) == 10.2
 
 
-def test_needs_63_days_traded_together():
+def test_needs_60_days_traded_together():
     kospi = closes_of([5000.0] * 80)
-    assert cl.stock_rs(closes_of([1000.0] * 62), kospi, T) is None         # 새로 상장한 종목
-    assert cl.stock_rs(closes_of([1000.0] * 63), kospi, T) == (50.0, 0.0)
+    assert cl.stock_rs(closes_of([1000.0] * 59), kospi, T) is None         # 새로 상장한 종목
+    assert cl.stock_rs(closes_of([1000.0] * 60), kospi, T) == (50.0, 0.0)
     del kospi[dates(80)[5]]                                                # 코스피가 없는 날은 빼고 센다
-    assert cl.stock_rs(closes_of([1000.0] * 63), kospi, T) is None
-    assert cl.stock_rs(closes_of([1000.0] * 64), kospi, T) == (50.0, 0.0)
+    assert cl.stock_rs(closes_of([1000.0] * 60), kospi, T) is None
+    assert cl.stock_rs(closes_of([1000.0] * 61), kospi, T) == (50.0, 0.0)
 
 
 def test_official_close_replaces_only_that_day_and_later_days_ignored():
