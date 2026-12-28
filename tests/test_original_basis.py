@@ -276,3 +276,40 @@ def test_preferred_shares_are_asked_for_theme_lists_and_kept_out_of_index_sums(l
     assert '005935' in ob.wi_sets(row, SMALL, b.kinds)['WTI0401']                       # 업종별 거래대금 표는 센다
     m = ob.members(row, SMALL, {**MARKET, '005935': 'KOSPI'}, b.kinds)
     assert not any('005935' in v for v in m.values()) and '005935' not in b.mid_of(D[-2], {'A': 'G4530'})
+
+
+def test_closing_amount_of_the_judgement_day_is_kept(ledger):
+    """15:45에 적은 거래대금은 저녁 · 다음 날 아침 값으로 덮지 않고, 하루가 지나면 확정값으로 바뀐다."""
+    saved, wrote = ledger
+    saved[ob.ROWS][D[-1]] = {'rows': {'S': [99, 2, 3, None, None, None, None, None, None]}, 'names': {'S': ['가스팩', 'spac', 'KOSDAQ']}}
+    b = ob.sync(None, {'A'}, D)
+    assert b.rows[D[-1]]['S'] == [100, 1, 3, 0, 0, 0, 0, 0, 0] == wrote[ob.ROWS][D[-1]]['rows']['S']
+    b = ob.sync(None, {'A'}, [*D, '2026-12-31'])
+    assert b.rows[D[-1]]['S'][2] == 5
+
+
+def test_mark_close_asks_only_around_the_close(ledger, monkeypatch):
+    import datetime as dt
+    import managers
+    saved, wrote = ledger
+    today = ob.date.today().isoformat()
+    saved[ob.ROWS] = {ob._back(today, 1): {'rows': {'S': [1] * 9, 'R': [1] * 9}, 'names': {'S': ['가스팩', 'spac', 'KOSDAQ'], 'R': ['가리츠', 'reit', 'KOSPI']}},
+                      today: {'rows': {'R': [5, 6, 7, None, None, None, None, None, None]}, 'names': {'R': ['가리츠', 'reit', 'KOSPI']}}}
+    asked = []
+
+    class Kis:
+        def call_api(self, tr_id, path, code):
+            asked.append(code)
+            return {'output': {'stck_prpr': '10', 'lstn_stcn': '100', 'acml_tr_pbmn': '777'}}
+    monkeypatch.setattr(managers, 'kis_auth', Kis())
+    clock = {'h': 18}
+
+    class Now(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 12, 28, clock['h'], 50, tzinfo=tz)
+    monkeypatch.setattr(dt, 'datetime', Now)
+    assert ob.mark_close(None) == 0 and not asked
+    clock['h'] = 15
+    assert ob.mark_close(None) == 1 and asked == ['S']
+    assert wrote[ob.ROWS][today]['rows'] == {'R': [5, 6, 7, None, None, None, None, None, None], 'S': [10, 1000, 777, None, None, None, None, None, None]}

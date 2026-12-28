@@ -404,6 +404,44 @@ def load(sb, since: str) -> Basis:
     return Basis(_read(sb, LISTS, since), rows, names)
 
 
+def mark_close(sb) -> int:
+    """15:45 마감 수집 뒤 — 명단 밖 종목의 오늘 거래대금을 적어 둔다. sync가 저녁에 나머지 칸을 채우고 이 값은 그대로 쓴다.
+
+    원본의 오늘 거래대금은 장 마감 값이다. 저녁에 받으면 그 뒤 거래가 섞여 삼성전자우 한 종목만 1천억쯤 커지고, 고배당 70 줄이 통째로 밀린다.
+    """
+    from datetime import datetime
+
+    from fill_new_listings import _num
+    from managers import kis_auth
+    now, day = datetime.now(), date.today().isoformat()
+    if not 940 <= now.hour * 60 + now.minute < 970:          # 15:40~16:09에 받은 것만 마감 값으로 친다
+        return 0
+    have = load(sb, _back(day, 14))
+    old = have.rows.get(day) or {}
+    before = [d for d in have.rows if d < day]
+    codes = [c for c in (have.rows[max(before)] if before else ()) if not (old.get(c) or [0] * 3)[2]]
+
+    def one(code):
+        for wait in (0.5, None):
+            try:
+                r = (kis_auth.call_api(tr_id='FHKST01010100', path='quotations/inquire-price', code=code) or {}).get('output') or {}
+                px, shares = _num(r.get('stck_prpr')), _num(r.get('lstn_stcn'))
+                if px and shares:
+                    return code, [px, px * shares, _num(r.get('acml_tr_pbmn')), None, None, None, None, None, None]
+            except Exception as e:
+                log.debug(f'[장부] {code} 마감 거래대금 실패: {e}')
+            if wait:
+                time.sleep(wait)
+        return code, None
+    with ThreadPoolExecutor(WORKERS) as ex:
+        got = {c: v for c, v in ex.map(one, codes) if v}
+    if got:
+        row = {**old, **got}
+        _write(sb, ROWS, {day: {'rows': row, 'names': {c: list(have.names[c]) for c in row if c in have.names}}})
+    log.info(f'[장부] {day} 명단 밖 {len(got)}/{len(codes)}종목의 마감 거래대금')
+    return len(got)
+
+
 def sync(sb, active: set, days: list, dry: bool = False) -> Basis:
     """매일 — 최근 거래일들의 소속과 명단 밖 종목을 장부에 맞추고 돌려준다. days = 우리 자료에 있는 거래일(오름차순).
 
@@ -445,7 +483,10 @@ def sync(sb, active: set, days: list, dry: bool = False) -> Basis:
         have.names.update(names)
         have.kinds = {c: v[1] for c, v in have.names.items()}
         for d in days:
-            row = {**(have.rows.get(d) or {}), **{c: v[d] for c, v in got.items() if d in v}}
+            old = have.rows.get(d) or {}
+            row = {**old, **{c: v[d] for c, v in got.items() if d in v}}
+            if d == last:                                                 # 판정일은 먼저 적은 거래대금(장 마감 값)을 지킨다 — 우리 명단도 그렇다(sync_buy)
+                row = {c: [*v[:2], old[c][2], *v[3:]] if (old.get(c) or [0] * 3)[2] else v for c, v in row.items()}
             row = {c: v for c, v in row.items() if c not in active}       # 합병 상장으로 우리 명단에 들어온 스팩은 두 번 세지 않는다
             if row and row != have.rows.get(d):
                 have.rows[d] = changed[d] = row

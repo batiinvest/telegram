@@ -936,6 +936,14 @@ def job_collect_market_closing():
         logging.info(f"📊 [시장수집-전체] 완료: 성공 {ok}개, 실패 {fail}개")
         _log_notice("system", f"[시장수집-전체] 완료 ({ok}개)")
 
+        # 명단 밖 종목(스팩 · 리츠 · 지수에 든 우선주)의 거래대금도 지금 값으로 — 저녁에 받으면 장후 거래가 섞인다
+        try:
+            import original_basis
+            if _BRIDGE_OK:
+                original_basis.mark_close(_bridge._get_client())
+        except Exception as _be:
+            logging.warning(f"⚠️ [장부] 명단 밖 종목의 마감 거래대금을 못 적음(저녁 값으로 계산): {_be}")
+
         # 수집 완료 후 기간별 수익률 일괄 계산
         try:
             from collect_market import calculate_returns
