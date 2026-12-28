@@ -217,10 +217,10 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
     둘 다 장부(original_basis.py)에서 온다. 지난 날 거래대금은 확정값, 판정일은 장 마감 값이다(collect_flow_empty.sync_buy).
     거래대금: 판정일 합, 최근 5·20거래일 평균(판정일 포함 — DataGuide 5일평균거래대금과 같게).
       원본은 '최근일 − 5일평균', '최근일 − 20일평균'(억원)을 본다.
-    연기금·사모·투신 매수대금('1일 유동성 투여'): KIS가 전일까지만 줘 판정일보다 하루 늦은 날이
-      최신이다(원본도 전일 열을 쓴다). 최근일 합과 최근 5거래일 평균.
-      ⚠ 원본 '최근일 − 5일 평균'은 3투자자×5일=15칸 평균을 빼 평균이 1/3로 작아진다 — 일별 3투자자
-      합의 5일 평균으로 고쳐 계산한다.
+    연기금·사모·투신 매수대금('1일 유동성 투여'): 늘 판정일 **앞** 거래일의 합. 원본 식이 판정일 열을 건너뛰고
+      그 앞 열부터 읽는다 — 다음 날 아침 판정일 값이 들어온 뒤에 다시 계산해도 하루 전 것을 쓴다.
+      buy3_avg5 = 세 투자자 × 5거래일 15칸의 평균. 하루 합의 평균보다 3분의 1이지만 원본 식 그대로다('최근일 − 5일 평균').
+      2026-09-28~12-27에는 하루 합의 5일 평균으로 바꿔 계산했다가 사용자 결정으로 되돌렸다 — 다시 '고치지' 말 것.
     """
     days = sorted({r['base_date'] for r in rows if r['base_date'] <= target})
     tv = defaultdict(lambda: defaultdict(float))
@@ -238,7 +238,7 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
             buy_rows[r['base_date']] += 1
     # 매수대금이 '대부분 종목'에 있는 날만 — 일부만 채워진 날(수집 도중·당일)은 합이 작게 나온다
     top = max(buy_rows.values(), default=0)
-    buy_days = [d for d in days if buy_rows.get(d, 0) >= top * 0.9] if top else []
+    buy_days = [d for d in days if d < target and buy_rows.get(d, 0) >= top * 0.9] if top else []
     tv_days = days[-20:]
     out = {}
     for mid in set(tv) | set(buy):
@@ -252,7 +252,7 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
             bd = buy_days[-1]
             w = [b.get(d, 0.0) for d in buy_days[-5:]]
             o.update(buy_date=bd, buy3_now=b.get(bd, 0.0),
-                     buy3_avg5=sum(w) / len(w) if len(w) == 5 else None)
+                     buy3_avg5=sum(w) / (5 * len(BUY3)) if len(w) == 5 else None)
         out[mid] = o
     return out
 

@@ -124,12 +124,14 @@ def test_day_rows_keep_trading_days_and_blank_stays_blank():
 def test_outside_stocks_count_in_sector_trading_value_only():
     banks = [f'은행{i}' for i in range(20)]                     # 매수대금이 '대부분 종목에 있는 날'을 세므로 종목이 넉넉해야 한다
     ours = [row(c, d) for d in D for c in ['벤처', *banks]]
-    basis = ob.Basis({}, {D[-1]: {'스팩': [100, 10_000, 1000, 0, 0, 1, 0, 0, 0], '리츠': [100, 10_000, 30, 0, 0, 0, 0, 0, 0]}},
+    basis = ob.Basis({}, {D[-2]: {'스팩': [100, 10_000, 0, 0, 0, 1, 0, 0, 0]}, D[-1]: {'스팩': [100, 10_000, 1000, 0, 0, 9, 0, 0, 0], '리츠': [100, 10_000, 30, 0, 0, 0, 0, 0, 0]}},
                      {'스팩': ('가스팩', 'spac', 'KOSDAQ'), '리츠': ('가리츠', 'reit', 'KOSPI')})
     now = {'벤처': 'G4030', **{c: 'G4010' for c in banks}}
     a, b = cl.sector_interest(ours, now, D[-1]), cl.sector_interest(ours + basis.market_rows(D), basis.mid_of(D[-1], now), D[-1])
     assert b['G4030']['tv_now'] == 1100 and b['G4030']['tv_avg5'] == 300 and b['G4030']['tv_avg20'] == 150 and b['G4030']['buy3_now'] == 2e6
     assert b['G4050']['tv_now'] == 30 and a['G4010'] == b['G4010'] and 'G4050' not in a
+    # 산 금액은 판정일 값이 이미 들어와 있어도 하루 전 것, 평균은 세 투자자 × 5일 15칸 (원본 '업종비중' 시트의 식)
+    assert b['G4030']['buy_date'] == D[-2] and b['G4030']['buy3_avg5'] == 6e6 / 15
 
 
 # ── ③ 그날 소속 ──────────────────────────────────────────────────────────────

@@ -37,14 +37,36 @@ def day(key):
 def test_sector_trading_value(key, day):
     q, basis, rows = day
     now = {c: s[:5] for c, s in q['small'].items()}
-    got = cl.sector_interest(rows + basis.market_rows(q['days']), basis.mid_of(q['target'], now), q['target'])
+    every, mids = rows + basis.market_rows(q['days']), basis.mid_of(q['target'], now)
+    got = cl.sector_interest(every, mids, q['target'])
+    after = cl.sector_interest(every, mids, '2026-09-29')          # 다음 거래일에서 보면 09-28 것이 '하루 전'
     gaps, buys = [], 0
     for mid, (*tv, buy) in key['answers']['sector'].items():
         for k, o in zip(('tv_now', 'tv_avg5', 'tv_avg20'), tv):
             gaps.append(abs(got[mid][k] / 1e8 / o - 1))
-        buys += abs(got[mid]['buy3_now'] / 1e8 - buy) <= max(1, .02 * buy)
+        buys += after[mid]['buy_date'] == q['target'] and abs(after[mid]['buy3_now'] / 1e8 - buy) <= max(1, .02 * buy)
     assert len(gaps) == 84 and sum(g <= .005 for g in gaps) >= 82 and max(gaps) <= .02
-    assert buys == 28                                            # 연기금 · 사모 · 투신 하루 매수대금
+    assert buys == 28                                            # 연기금 · 사모 · 투신 하루 매수대금(09-28 하루치 자료)
+
+
+def test_sector_buy_columns_are_the_original(key, day):
+    """'업종비중' 시트가 보여 주는 두 칸 — 하루 전 거래일에 산 금액, 그 금액 − 세 투자자 × 5일 15칸의 평균."""
+    path = os.path.join(os.path.dirname(HERE), 'sector_buy.json.gz')
+    if not os.path.exists(path):
+        pytest.skip('정답지에 업종 매수 칸이 없음')
+    with gzip.open(path, 'rt', encoding='utf-8') as f:
+        ans = json.load(f)
+    q, basis, rows = day
+    now = {c: s[:5] for c, s in q['small'].items()}
+    got = cl.sector_interest(rows + basis.market_rows(q['days']), basis.mid_of(q['target'], now), q['target'])
+    assert ans['target'] == q['target'] and len(ans['answers']) == 28
+    gaps = []
+    for mid, (_d5, _d20, buy, over) in ans['answers'].items():
+        g = got[mid]
+        assert g['buy_date'] == ans['buy_date'] == '2026-09-23'
+        gaps.append(max(abs(g['buy3_now'] / 1e8 - buy), abs((g['buy3_now'] - g['buy3_avg5']) / 1e8 - over)))
+    # 나머지 하나는 다각화된금융(1.5억) — 09-28 뒤에 만든 우리 명단에 없는 코스닥 종목 몫. 식이 아니라 재료의 차이
+    assert sum(g <= .1 for g in gaps) >= 27 and max(gaps) <= 2
 
 
 def test_sector_index_flow(key, day):

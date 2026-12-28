@@ -49,7 +49,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 from db_client import get_supabase_client
-from db_utils import fetch_all_pages
+from db_utils import fetch_all_pages, prune_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -914,6 +914,9 @@ def _buy_full(sb, day: str) -> bool:
     return n(q().not_.is_('foreign_buy_amt', 'null').not_.is_('pef_buy_amt', 'null')) >= n(q()) * 0.9 > 0
 
 
+FINISH_KIND = 'finish_day'      # market_snapshot — finish_day가 끝난 거래일
+
+
 def finish_day() -> dict:
     """다음 날 아침 — 마지막 거래일의 매수대금(사모 · 투신 · 연기금 · 외국인)을 채우고, 그 값으로 그날의
     공급 컨셉 · 주도 업종 · 매수 목록을 다시 적는다. 이미 끝난 날은 건너뛴다.
@@ -928,9 +931,9 @@ def finish_day() -> dict:
     if not day or day >= date.today().isoformat():
         return {'date': day, 'skip': '장이 끝난 다음 날부터'}
     newest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data
-    board = sb.table('leading_sectors').select('buy_date').eq('base_date', day).not_.is_('buy_date', 'null').limit(1).execute().data
+    done = sb.table('market_snapshot').select('base_date').eq('kind', FINISH_KIND).eq('base_date', day).limit(1).execute().data
     full = _buy_full(sb, day)
-    if full and board and board[0]['buy_date'] >= day:
+    if full and done:
         return {'date': day, 'skip': '이미 끝남'}
     if not full:
         sync_buy(sb, [c['code'] for c in _active_companies(sb)])
@@ -940,6 +943,9 @@ def finish_day() -> dict:
         return {'date': day, 'buy': True, 'skip': '새 거래일이 시작돼 판정은 저녁에'}
     n = run(sync=False)
     r = collect_leading.run(keep_rs=True)
+    # 끝났다는 표시 — 업종 표의 buy_date로는 알 수 없다(원본처럼 늘 하루 전 날짜라 아침에 다시 계산해도 그대로)
+    sb.table('market_snapshot').upsert({'kind': FINISH_KIND, 'base_date': day, 'payload': {'rows': n}}, on_conflict='kind,base_date').execute()
+    prune_snapshot(sb, 'market_snapshot', FINISH_KIND, (date.fromisoformat(day) - timedelta(days=30)).isoformat())
     return {'date': day, 'buy': True, 'rows': n, 'info': (r or {}).get('info', {})}
 
 

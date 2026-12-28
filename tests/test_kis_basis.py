@@ -283,7 +283,7 @@ def morning(monkeypatch):
     import collect_leading
     import market_close
     db = Db(market_data=[{'stock_code': c, 'base_date': FRI, 'foreign_buy_amt': None, 'pef_buy_amt': None} for c in 'ABC'],
-            leading_sectors=[{'base_date': FRI, 'buy_date': '2026-12-17'}])
+            market_snapshot=[])
     did = []
 
     def sync(sb, codes):
@@ -293,7 +293,6 @@ def morning(monkeypatch):
 
     def lead(keep_rs=False):
         did.append(('lead', keep_rs))
-        db.t['leading_sectors'][0]['buy_date'] = FRI
         return {'info': {}}
     monkeypatch.setattr(fe, 'get_supabase_client', lambda: db)
     monkeypatch.setattr(fe, '_active_companies', lambda sb: [{'code': c} for c in 'ABC'])
@@ -308,6 +307,18 @@ def test_morning_fills_buys_then_redoes_that_day_once(morning):
     fe, db, did = morning
     assert fe.finish_day()['buy'] and did == ['sync', ('concept', False), ('lead', True)]
     assert fe.finish_day()['skip'] == '이미 끝남' and len(did) == 3
+    assert [(r['kind'], r['base_date']) for r in db.t['market_snapshot']] == [('finish_day', FRI)]
+
+
+def test_morning_runs_again_when_it_broke_halfway(morning, monkeypatch):
+    import collect_leading
+    fe, db, did = morning
+    ok = collect_leading.run
+    monkeypatch.setattr(collect_leading, 'run', lambda keep_rs=False: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        fe.finish_day()
+    monkeypatch.setattr(collect_leading, 'run', ok)
+    assert fe.finish_day()['buy'] and did[-1] == ('lead', True)
 
 
 def test_morning_leaves_verdicts_alone_once_a_new_day_started(morning):
