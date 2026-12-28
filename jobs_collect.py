@@ -145,6 +145,23 @@ def job_cleanup_market_data():
         mark_failed(e)
 
 
+@_job()
+def job_db_trim():
+    """매일 04:10 — DB 용량 정리: 지난 판정값(10거래일) · 발송 기록(30일) · 뉴스(60일). 기준과 까닭은 db_trim.py.
+    실패해도 다음 날 새벽이 이어서 지우므로 저녁 재처리 목록에는 넣지 않는다(저녁은 DB가 가장 바쁘다)."""
+    try:
+        sb = _bridge._get_client() if _BRIDGE_OK else None
+        if not sb:
+            raise RuntimeError("Supabase 연결 없음")
+        import db_trim
+        res = db_trim.run(sb)
+        if res['errors']:
+            mark_failed(" / ".join(res['errors']))
+    except Exception as e:
+        logging.error(f"❌ [DB정리] 오류: {e}")
+        mark_failed(e)
+
+
 def bulk_report_summary(row: dict) -> dict:
     """대량보유 보고 한 건의 요약 — insider_trades bulk 행 → 배지용 dict(보고자·증감·비율 전후)."""
     out = {'type': 'bulk', 'change': row.get('shares_change') or 0,

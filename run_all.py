@@ -50,7 +50,7 @@ import job_state
 import kr_session
 from job_infra import _bridge, _BRIDGE_OK, set_expected_jobs, wait_for_jobs
 from jobs_collect import (
-    job_sync_listed_companies, job_cleanup_market_data, job_collect_financials, job_backfill_financials,
+    job_sync_listed_companies, job_cleanup_market_data, job_db_trim, job_collect_financials, job_backfill_financials,
     job_collect_macro, job_collect_analyst_opinions, job_collect_foreign_institution,
     job_collect_new_high, job_collect_us_etf, job_collect_market,
     job_collect_market_closing, job_short_surge, job_collect_investor_trend,
@@ -259,6 +259,7 @@ def run_scheduler():
     logging.info("🚀 [초기수집] 백그라운드 스레드 시작")
 
     schedule.every().saturday.at("00:30").do(job_cleanup_market_data)   # 새벽 market_data 정리
+    schedule.every().day.at("04:10").do(_threaded(job_db_trim))  # DB 용량 정리 — 지난 판정값(10거래일)·발송 기록(30일)·뉴스(60일), 약 20초
     schedule.every().saturday.at("02:00").do(_threaded(job_backfill_financials))  # 실적시즌 재무 전수 백필(스킵-기존)
     # ── 저녁 재무·실적 묶음 (2026-11-13 수리) ──────────────────────────────────────────
     # 재무수집(평일 4~10분, 실적 마감 주간 30~80분)·추정실적(매일 약 9분)·신용잔고(2~6분)가 스레드 없이
