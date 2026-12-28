@@ -269,8 +269,10 @@ ACCOUNT_PATTERNS = [
     (["자산합계"],                   [],                         "total_assets"),
     (["부채총계"], ["자본"],                         "total_liabilities"),
     (["부채합계"], ["자본"],                         "total_liabilities"),
-    (["자본총계"],                   [],                         "total_equity"),
-    (["자본합계"],                   [],                         "total_equity"),
+    # '부채및자본총계'(= 자산총계)를 자본총계로 읽지 않는다 — 자본 줄 이름이 '자본'인 회사(리노공업)는 총자본이
+    # 자산총계로 저장돼 있었다(2026-12-29). 그런 회사의 자본은 collect_one이 표준 계정으로 찾는다.
+    (["자본총계"],                   ["부채"],                    "total_equity"),
+    (["자본합계"],                   ["부채"],                    "total_equity"),
     (["이익잉여금"],                  ["처분"],                    "retained_earnings"),
     # 현금흐름 — "영업/투자/재무" + "현금흐름" 포함
     (["영업활동", "현금흐름"],         [],                         "operating_cashflow"),
@@ -508,7 +510,7 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
 # 유동·비유동 양쪽에 있어서, DART 표시 순서(ord)로 '유동 자산' ~ '비유동 자산' ~ 그 뒤 구역을 나눠 더한다.
 # 12-19 DART 대조(2026 3분기): 앱클론 317 · 리가켐바이오 8,242 · 에이비엘바이오 1,247 · 지아이이노베이션 251(+352) 억.
 CASH_COLS = ("cash_equivalents", "liquid_funds", "lt_fin_assets")
-_CASH_COLS_OK = None
+_COLS_OK = {}          # {칸 묶음: True | 다시 볼 시각}
 _CASH_IDS = ("ifrs-full_CashAndCashEquivalents", "ifrs_CashAndCashEquivalents")
 _CUR_ASSET_IDS = ("ifrs-full_CurrentAssets", "ifrs_CurrentAssets")
 _NONCUR_ASSET_IDS = ("ifrs-full_NoncurrentAssets", "ifrs_NoncurrentAssets")
@@ -521,26 +523,83 @@ _FIN_EXCL_IDS = ("Derivative", "Receivable", "Loan", "Associate", "Subsidiar", "
                  "Inventor", "Prepayment")
 
 
-def _cash_cols_ok() -> bool:
-    """financials에 현금 칸이 있는지. SQL로 칸을 만들기 전에 이 칸을 upsert하면 묶음 전체가 실패하므로
-    없으면 아예 넣지 않는다. 있으면 계속 기억하고, '없음'은 1시간 뒤 다시 본다(봇이 켜진 채로 칸을
-    만들어도 재시작 없이 채우기 시작). 접속 오류면 다음 호출에서 다시 본다."""
-    global _CASH_COLS_OK
-    if _CASH_COLS_OK is True:
+def _cols_ok(cols: tuple, label: str) -> bool:
+    """financials에 이 칸들이 있는지. SQL로 칸을 만들기 전에 upsert하면 묶음 전체가 실패하므로 없으면 아예
+    넣지 않는다. 있으면 계속 기억하고, '없음'은 1시간 뒤 다시 본다(봇이 켜진 채로 칸을 만들어도 재시작 없이
+    채우기 시작). 접속 오류면 다음 호출에서 다시 본다."""
+    st = _COLS_OK.get(cols)
+    if st is True:
         return True
-    if isinstance(_CASH_COLS_OK, float) and time.time() < _CASH_COLS_OK:
+    if isinstance(st, float) and time.time() < st:
         return False
     try:
-        _get_sb().table("financials").select(",".join(CASH_COLS)).limit(1).execute()
-        _CASH_COLS_OK = True
+        _get_sb().table("financials").select(",".join(cols)).limit(1).execute()
+        _COLS_OK[cols] = True
         return True
     except Exception as e:
         if "42703" in str(e) or "does not exist" in str(e):
-            _CASH_COLS_OK = time.time() + 3600
-            log.info("[현금] financials에 현금 칸이 아직 없음 — 현금 버티기 칸은 건너뜀(1시간 뒤 다시 확인)")
+            _COLS_OK[cols] = time.time() + 3600
+            log.info(f"[{label}] financials에 칸이 아직 없음({', '.join(cols)}) — 건너뜀(1시간 뒤 다시 확인)")
         else:
-            log.warning(f"[현금] 칸 확인 실패(다음에 다시): {e}")
+            log.warning(f"[{label}] 칸 확인 실패(다음에 다시): {e}")
         return False
+
+
+def _cash_cols_ok() -> bool:
+    return _cols_ok(CASH_COLS, "현금")
+
+
+def _parent_col_ok() -> bool:
+    return _cols_ok(PARENT_COLS, "지배지분")
+
+
+# ── 지배지분 (2026-12-29) ──
+# 투자노트의 목표PB가 원본처럼 '지배기업 소유주 몫'의 순자산을 쓴다(docs/original_logic.md 5장 12-29).
+# 총자본(total_equity)에는 자회사의 다른 주주 몫(비지배지분)이 섞여 있어 그것으로는 못 구한다.
+# 별도(OFS)는 비지배지분이 없으니 총자본 그대로.
+PARENT_COLS = ("parent_equity",)
+_EQ_IDS = ("ifrs-full_Equity", "ifrs_Equity")
+_EQ_PARENT_IDS = ("ifrs-full_EquityAttributableToOwnersOfParent", "ifrs_EquityAttributableToOwnersOfParent")
+_EQ_NCI_IDS = ("ifrs-full_NoncontrollingInterests", "ifrs_NoncontrollingInterests")
+
+
+def _std_total_equity(df) -> Optional[int]:
+    """재무상태표의 표준 계정 '자본총계' 금액. 없으면 None."""
+    for _, r in df[(df["sj_div"] == "BS") & df["account_id"].isin(_EQ_IDS)].iterrows():
+        amt = parse_amount(str(r.get("thstrm_amount", "")))
+        if amt is not None:
+            return amt
+    return None
+
+
+def _pick_parent_equity(df, fs_div: str) -> dict:
+    """DART 재무제표 → {parent_equity} (원 단위, 못 찾으면 None).
+    표준 계정 → 이름이 '지배…지분/자본'인 줄 → 총자본 − 비지배지분 차례로 찾는다. 지배·비지배 줄이 모두 없는
+    연결 재무제표는 자회사가 전부 100%인 회사라 총자본이 곧 지배지분이다(에스엔시스·메디아나 — 원본도 같음)."""
+    out = dict.fromkeys(PARENT_COLS)
+    if df is None or "sj_div" not in df.columns:
+        return out
+    total = parent = named = nci = None
+    for _, r in df[df["sj_div"] == "BS"].iterrows():
+        aid, nm = str(r.get("account_id") or ""), _norm_acct(str(r.get("account_nm") or ""))
+        amt = parse_amount(str(r.get("thstrm_amount", "")))
+        if amt is None:
+            continue
+        if aid in _EQ_IDS or nm in ("자본총계", "자본합계"):
+            total = amt if total is None else total
+        elif aid in _EQ_PARENT_IDS:
+            parent = amt if parent is None else parent
+        elif aid in _EQ_NCI_IDS or "비지배" in nm or "소수주주" in nm:
+            nci = amt if nci is None else nci
+        elif nm.startswith(("지배기업", "지배회사", "지배주주")) and nm.endswith(("지분", "자본", "합계", "소계", "총계")):
+            named = amt if named is None else named
+    if fs_div == "OFS":
+        out["parent_equity"] = total
+    elif parent is not None or named is not None:
+        out["parent_equity"] = parent if parent is not None else named
+    elif total is not None:
+        out["parent_equity"] = total - (nci or 0)
+    return out
 
 
 def _is_fin_asset(aid: str, nm: str, current: bool) -> bool:
@@ -615,7 +674,7 @@ def _pick_cash(df) -> dict:
 # 재무상태표 = 기말 환율, 손익·현금흐름 = 그 금액이 덮는 기간의 평균 환율.
 _FX_BS_COLS = {"total_assets", "total_liabilities", "total_equity", "current_assets", "current_liabilities",
                "non_current_assets", "non_current_liabilities", "capital_stock", "retained_earnings",
-               *CASH_COLS}
+               *CASH_COLS, *PARENT_COLS}
 _FX_FLOW_COLS = set(FLOW_COLS) | {"finance_cost", "finance_income"}
 
 
@@ -1233,8 +1292,12 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
         for col, (amt, _) in picked.items():
             row[col] = amt
         _abs_expenses(row)
+        if row.get("total_equity") is None:   # 이름이 '분기말자본'·'자본'이라 못 알아본 곳(코오롱글로벌·조광페인트) — 표준 계정으로
+            row["total_equity"] = _std_total_equity(df)
         if _cash_cols_ok():   # 현금 버티기 칸 — 재무상태표 기말값이라 4분기 변환·누적 처리 대상 아님
             row.update(_pick_cash(df))
+        if _parent_col_ok():  # 지배지분 — 같은 기말값(투자노트 목표PB)
+            row.update(_pick_parent_equity(df, fs_div))
 
         # 외화 공시 → 원화 (금액 단위는 늘 원 — currency 칸은 KRW 그대로). 환율을 못 구하면 저장하지 않는다
         # (원화·외화가 섞인 행이 남으면 성장률·4분기 변환이 다 틀어진다 — 다음 수집·백필에서 다시 시도).

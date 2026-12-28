@@ -8,6 +8,8 @@
 import gzip
 import json
 import os
+import shutil
+import subprocess
 
 import pytest
 
@@ -303,3 +305,31 @@ def test_flow_position_is_the_original(last, zone, empty, extra):
             n += 1
             assert abs(got - p) <= .0501, (c, got, p)
     assert n >= 1230 and far <= zone and gone <= empty and ours == extra
+
+
+# ── 투자노트 추정 목표가 · PBR (정답지 = 같은 폴더의 valuation.json.gz) — 식이 앱(js)에 있어 node로 돌린다 ───
+VA = os.path.join(os.path.dirname(HERE), 'valuation.json.gz')
+APP_JS = os.path.join(os.path.dirname(HERE), '..', 'BatiInvest', 'js', 'watchlist.js')
+
+
+@pytest.mark.skipif(not (os.path.exists(VA) and os.path.exists(APP_JS) and shutil.which('node')),
+                    reason='투자노트 정답지 · 앱 저장소 · node 가운데 하나가 이 컴퓨터에 없음')
+def test_note_valuation_is_the_original():
+    with gzip.open(VA, 'rt', encoding='utf-8') as f:
+        a = json.load(f)
+    with open(APP_JS, encoding='utf-8') as f:
+        src = f.read()
+    i = src.index('function _wlValuation(')
+    js = src[i:src.index('\n}\n', i) + 3] + ('const r = JSON.parse(require("fs").readFileSync(0, "utf8"));'
+                                             'console.log(JSON.stringify(r.map(_wlValuation)));')
+    out = json.loads(subprocess.run(['node', '-e', js], input=json.dumps(a['rows']), capture_output=True,
+                                    text=True, encoding='utf-8', check=True, timeout=30).stdout)
+    n = dict.fromkeys(('pbrNow', 'tpb', 'tpe', 'estTp'), 0)
+    for r, v in zip(a['rows'], out):
+        for k in n:
+            w = r['w'][k]
+            if not w or (k != 'pbrNow' and not r['tp']) or (k == 'estTp' and r['nm'] in a['edited']):
+                continue
+            assert v[k] == pytest.approx(w, rel=1e-6), (r['nm'], k)
+            n[k] += 1
+    assert n == {'pbrNow': 416, 'tpb': 301, 'tpe': 301, 'estTp': 284}
