@@ -212,3 +212,6 @@ def test_sums_follow_original():
     assert all(p.get('to') == ('2024-07' if p['hs'] in ('8536', '8538') else None) for p in f074)
     assert sum('to' in p for p in f074) == 8
     assert [i for i, x in it.items() if any('to' in p for p in x['parts'])] == ['f074', 'f177']
+    hynix = [('854232', '경기 이천시'), ('854232', '충북 청주시')]
+    assert [(p['hs'], p['rg']) for p in it['f104']['parts']] == hynix
+    assert [(p['hs'], p['rg']) for p in it['f103']['parts']] == hynix * 2
