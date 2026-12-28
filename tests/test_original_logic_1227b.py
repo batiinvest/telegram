@@ -119,8 +119,23 @@ def test_alignment_counts_days_in_a_row():
                    'new': {d: up[d] for d in days[60:]}}, days)
     got = {r[0]: r[1:3] for r in st.alignment(px)}
     assert got['up'] == [41, 41] and got['dip'][0] == 2 and got['dip'][1] == 41      # 260일선은 41일 전부터 있다
-    assert 'down' not in got and 'new' not in got                                    # 260거래일이 안 된 종목은 재지 못한다
-    assert [r[0] for r in st.alignment(px)] == ['up', 'dip']
+    assert 'down' not in got and got['new'] == [41, 41]                              # 240일 전 상장 — 상장 전을 0으로 보고 잰다(원본)
+    assert [r[0] for r in st.alignment(px)] == ['new', 'up', 'dip']                  # 이어진 날이 같으면 간격 합이 큰 차례
+
+
+def test_newly_listed_stock_is_aligned_from_its_first_day():
+    days = _days(300)
+    flat = {d: 1000.0 for d in days}
+    px = st.frame({'old': flat, 'day1': {days[-1]: 500.0}, 'day7': {d: 500.0 for d in days[-7:]}}, days)
+    assert {r[0]: r[1:3] for r in st.alignment(px)} == {'day1': [1, 1], 'day7': [7, 7]}    # 원본 종가표는 상장 전이 0이다
+    assert px['day1'].iloc[0] == 0 and st.pairs(px) == []
+
+
+def test_pause_keeps_the_last_close():
+    days = _days(300)
+    up = {d: 1000.0 * 1.004 ** i for i, d in enumerate(days)}
+    stop = {d: p for d, p in up.items() if d not in days[100:110]}                   # 열흘 멈춘 종목은 0이 아니라 앞 종가
+    assert (st.frame({'stop': stop}, days)['stop'].iloc[100:110] == up[days[99]]).all()
 
 
 def test_pullback_gate_and_volatility_cut():
@@ -130,8 +145,8 @@ def test_pullback_gate_and_volatility_cut():
     rs = {c: 60 + i for i, c in enumerate(px.columns)}
     vol = {c: float(i) for i, c in enumerate(px.columns)}
     got = [r[0] for r in st.pullback(px, rs, vol)]
-    assert got and all(rs[c] >= 65 for c in got) and 'short' not in got              # 65 미만 · 종가 65개 미만은 빠진다
-    assert not {'39', '38'} & set(got)                                               # 한 주 변동 폭 상위 5%는 뺀다
+    assert got and all(rs[c] >= 65 for c in got)                                     # 65 미만은 빠진다
+    assert not {'short', '39'} & set(got) and '38' in got                            # 한 주 변동 폭 상위 5%는 뺀다(60일 전 상장한 종목도 센다)
     assert st.pullback(px, {}, vol) == []
 
 

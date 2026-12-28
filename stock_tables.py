@@ -11,8 +11,8 @@
 [원본과 다르게 둔 것]
   · 한 주 변동 폭: 원본 엑셀은 고가 · 저가 시트와 종가 시트의 종목 차례가 달라 남의 종가로 나눈 칸이 많다(SK하이닉스 0.9%, 삼성전자 71%).
     식은 그대로 두고 자기 종가로 나눈다. 종목 이름으로 다시 맞춘 원본 원자료와는 104종목 모두 같다(2026-09-18).
-  · 상장한 지 얼마 안 된 종목: 원본 엑셀은 상장 전 종가를 0으로 채워 이동평균과 RSI가 틀어진다. 원본 설명("종목별 최소 260거래일의
-    유효 종가")대로 상장 전은 빈칸으로 둔다.
+[상장한 지 얼마 안 된 종목] 원본 종가표는 상장 전을 빈칸이 아니라 0으로 둔다. 그래서 이동평균이 낮게 나와 갓 상장한 종목도 정배열에 들고,
+  눌림은 65일이 안 돼도 셈한다. 원본 그대로 0을 넣는다(2026-12-28 사용자 결정 — 그전에는 빈칸으로 두어 뺐다). 짝은 0을 빼고 셈하므로 같다.
 [자료] 종가 close_history, 한 주 고가 · 저가는 market_data(정규장), 상대강도 collect_leading.stock_rs
 """
 WIN_PAIR, WIN_Z, CORR_MIN, Z_ENTRY = 252, 60, 0.60, 2.0
@@ -22,10 +22,10 @@ TOP = 30
 
 
 def frame(closes: dict, days: list):
-    """{코드: {날짜: 종가}} → 날짜 × 종목 표. 멈춰 있던 날은 앞 종가를 잇고, 상장 전은 빈칸."""
+    """{코드: {날짜: 종가}} → 날짜 × 종목 표. 멈춰 있던 날은 앞 종가를 잇고, 상장 전은 0(원본 종가표와 같게)."""
     import pandas as pd
 
-    return pd.DataFrame({c: pd.Series(v, dtype=float) for c, v in closes.items() if v}).reindex(days).ffill()
+    return pd.DataFrame({c: pd.Series(v, dtype=float) for c, v in closes.items() if v}).reindex(days).ffill().fillna(0.0)
 
 
 def week_range(rows: list, target: str, adjusted=None) -> dict:

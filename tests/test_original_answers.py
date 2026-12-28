@@ -189,14 +189,19 @@ ST = os.path.join(os.path.dirname(HERE), 'stock_tables.json.gz')
 
 @pytest.mark.skipif(not os.path.exists(ST), reason='종목 표 정답지가 이 컴퓨터에 없음')
 def test_stock_tables_are_the_original():
-    """원본 자료 엑셀 셋(2026-09-28)에 원본 코드를 돌린 결과와 종목 · 차례 · 값이 모두 같다 — 상장 전 0까지 그대로 넣었을 때."""
-    import pandas as pd
+    """원본 자료 엑셀 셋(2026-09-28)에 원본 코드를 돌린 결과와 종목 · 차례 · 값이 모두 같다 — 상장 전은 우리 종가 이력처럼 없는 채로 넣는다."""
+    pytest.importorskip('pandas')
+    import collect_leading as cl
     import stock_tables as st
     with gzip.open(ST, 'rt', encoding='utf-8') as f:
         ans = json.load(f)
     for k, v in ans.items():
-        px = pd.DataFrame(v['px'], index=v['days'])
-        got = st.pullback(px, v['rs'], v['vol'])
+        closes = {c: {d: p for d, p in zip(v['days'], col) if p > 0} for c, col in v['px'].items()}
+        kospi, last = dict(zip(v['days'], v['kospi'])), v['days'][-1]
+        rs = {c: (cl.stock_rs(x, kospi, last) or (None,))[0] for c, x in closes.items()}
+        assert rs == {c: v['rs'].get(c) for c in closes}, k                  # 상장 60일째인 매드업은 값이 있고 52일째인 레메디는 없다
+        px = st.frame(closes, v['days'])
+        got = st.pullback(px, rs, v['vol'])
         assert [r[0] for r in got] == [r[0] for r in v['pull']] and len(got) == 30, k
         assert max(abs(g[1] - a[1]) for g, a in zip(got, v['pull'])) <= .0051
         assert st.pairs(px) == v['pair'], k
