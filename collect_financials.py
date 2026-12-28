@@ -589,7 +589,7 @@ def _pick_parent_equity(df, fs_div: str) -> dict:
             total = amt if total is None else total
         elif aid in _EQ_PARENT_IDS:
             parent = amt if parent is None else parent
-        elif aid in _EQ_NCI_IDS or "비지배" in nm or "소수주주" in nm:
+        elif aid in _EQ_NCI_IDS or (("비지배" in nm or "소수주주" in nm) and "부채" not in nm):   # '비지배지분부채'는 부채(펀드 연결)
             nci = amt if nci is None else nci
         elif nm.startswith(("지배기업", "지배회사", "지배주주")) and nm.endswith(("지분", "자본", "합계", "소계", "총계")):
             named = amt if named is None else named

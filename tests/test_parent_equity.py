@@ -60,6 +60,12 @@ def test_no_minority_line_means_total():
     assert pick(_df((28, 'ifrs-full_Equity', '자본총계', '174430048152'))) == 174430048152
 
 
+def test_minority_liability_is_not_equity():
+    """미래에셋벤처투자 2026 3분기 — '비지배지분부채'는 펀드를 연결하며 생긴 부채라 자본에서 빼지 않는다."""
+    df = _df((1, 'ifrs-full_Equity', '자본총계', '379424170250'), (2, '-표준계정코드 미사용-', '비지배지분부채', '635179556767'))
+    assert pick(df) == 379424170250
+
+
 def test_blank_when_unknown():
     assert pick(None) is None
     # 손익계산서의 '지배기업 소유주지분'(순이익 몫)은 재무상태표 값이 아니다
