@@ -186,9 +186,11 @@ def ledger(monkeypatch):
     monkeypatch.setattr(ob, '_read', lambda sb, kind, since: {d: p for d, p in saved[kind].items() if d >= since})
     monkeypatch.setattr(ob, '_write', lambda sb, kind, by: wrote.setdefault(kind, by))
     monkeypatch.setattr(ob, 'prune_snapshot', lambda *a: True)
+    monkeypatch.setattr(ob, 'WI28', ('WI620',))
+    monkeypatch.setattr(ob, 'WTHEME', ('WTI0401',))
     monkeypatch.setattr(ob, 'fetch_etfs', lambda: {'091160': 'A B'})
     monkeypatch.setattr(ob, 'fetch_lists', lambda d: None)
-    monkeypatch.setattr(ob, 'outside_codes', lambda active: {'S': ('가스팩', 'spac', 'KOSDAQ')})
+    monkeypatch.setattr(ob, 'outside_codes', lambda active, pref=(): {'S': ('가스팩', 'spac', 'KOSDAQ')})
     monkeypatch.setattr(ob, 'fetch_outside', lambda codes, days, anchors: ({'S': {D[-1]: [100, 1, 5, 0, 0, 0, 0, 0, 0]}}, 0))
     return saved, wrote
 
@@ -201,7 +203,7 @@ def test_evening_uses_yesterdays_list_then_replaces_it(ledger, monkeypatch):
     saved[ob.LISTS][D[-1]] = b.lists[D[-1]]
     wrote.clear()
     asked = []
-    monkeypatch.setattr(ob, 'fetch_lists', lambda d: asked.append(d) or {'mid': {'G4530': 'A'}, 'wi': {'WI620': 'A'}, 'miss': []})
+    monkeypatch.setattr(ob, 'fetch_lists', lambda d: asked.append(d) or {'mid': {'G4530': 'A'}, 'wi': {'WI620': 'A', 'WTI0401': 'C'}, 'miss': []})
     b = ob.sync(None, {'A'}, D)
     assert asked == [D[-1]] and b.lists[D[-1]]['from'] == D[-1] and b.lists[D[-1]]['mid']['G4530'] == 'A' and b.lists[D[-1]]['etf'] == {'091160': 'A B'}
 
@@ -251,3 +253,26 @@ def test_payload_round_trip_and_order():
     t = p['themes'][1]
     assert t['osc'][-1] is not None and t['gauge']['p'] is not None and len(t['net']) == len(p['dates']) == 80 and t['etf_name']
     assert sf.unpack(p)['WI620'] == v and sf.unpack(None) == {}
+
+
+def test_newly_watched_index_is_fetched_for_recent_days_only(ledger, monkeypatch):
+    """지수를 더하면(WI28 · WTHEME) 이미 맞춘 날도 사흘까지는 다시 받는다."""
+    asked = []
+    monkeypatch.setattr(ob, 'WI28', ('WI620', 'WI700'))
+    monkeypatch.setattr(ob, 'fetch_lists', lambda d: asked.append(d) or {'mid': {'G4530': 'A'}, 'wi': {'WI620': 'A', 'WI700': 'T', 'WTI0401': 'C'}, 'miss': []})
+    b = ob.sync(None, {'A'}, D)
+    assert sorted(asked) == D[-3:] and b.lists[D[-1]]['wi']['WI700'] == 'T'
+
+
+def test_preferred_shares_are_asked_for_theme_lists_and_kept_out_of_index_sums(ledger, monkeypatch):
+    saved, _ = ledger
+    saved[ob.LISTS][D[-2]]['wi'] = {**LISTS['wi'], 'WTI0401': 'A 005935'}
+    seen = {}
+    monkeypatch.setattr(ob, 'outside_codes', lambda active, pref: seen.update(pref=pref) or {'005935': ('가우', 'pref', 'KOSPI')})
+    monkeypatch.setattr(ob, 'fetch_outside', lambda codes, days, anchors: ({'005935': {D[-1]: [100, 1, 5, 0, 0, 0, 0, 0, 0]}}, 0))
+    b = ob.sync(None, {'A'}, D)
+    assert seen['pref'] == {'005935'} and b.kinds['005935'] == 'pref' and '005935' in b.rows[D[-1]]
+    row = b.lists[D[-2]]
+    assert '005935' in ob.wi_sets(row, SMALL, b.kinds)['WTI0401']                       # 업종별 거래대금 표는 센다
+    m = ob.members(row, SMALL, {**MARKET, '005935': 'KOSPI'}, b.kinds)
+    assert not any('005935' in v for v in m.values()) and '005935' not in b.mid_of(D[-2], {'A': 'G4530'})

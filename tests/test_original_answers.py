@@ -71,7 +71,13 @@ def test_sector_buy_columns_are_the_original(key, day):
 
 def test_sector_index_flow(key, day):
     q, basis, rows = day
-    ins = sf._inside(basis, q['days'], q['small'], q['market'])
+    # 그날 소분류 — answers의 small은 뒤에 받은 것이라 몇 종목이 다르다(sector_tv 정답지에 바로잡아 둠)
+    path = os.path.join(os.path.dirname(HERE), 'sector_tv.json.gz')
+    if not os.path.exists(path):
+        pytest.skip('정답지에 그날 소분류가 없음')
+    with gzip.open(path, 'rt', encoding='utf-8') as f:
+        small = {c: v for c, v in json.load(f)['small'].items() if c in q['small']}
+    ins = sf._inside(basis, q['days'], small, q['market'])
     s = sf.defaultdict(lambda: sf.defaultdict(lambda: [0, 0, 0]))
     sf.add_up(s, rows, ins)
     sf.add_up(s, basis.market_rows(q['days']), ins)
@@ -82,12 +88,12 @@ def test_sector_index_flow(key, day):
         for i in range(4, len(q['days'])):
             a, b = sum(s[k][d][0] for d in q['days'][i - 4:i + 1]), by[q['days'][i]][1]      # 원본 칸은 이미 5일 누적
             n, sign = n + 1, sign + ((a > 0) == (b > 0))
-    assert near >= 64                                            # 68개 중 — 나머지 넷은 목록이 공개되지 않은 세부 지수와 30종목까지만 보이는 ETF
+    assert near >= 65                                            # 68개 중 — 나머지 셋은 고배당 70 · 30종목까지만 보이는 ETF · 코스닥 우주항공
     assert abs(s['IKS001'][last][2] / 1e8 / ans['IKS001'][last][0] - 1) < .0001 and abs(s['IKQ001'][last][2] / 1e8 / ans['IKQ001'][last][0] - 1) < .0005
     assert sign / n >= SIGN, f'{sign}/{n}'
 
 
-SIGN = .985          # 1,106 / 1,120
+SIGN = .989          # 1,108 / 1,120
 
 
 def test_buy_lists_and_rising_trading_value(key):
@@ -218,3 +224,40 @@ def test_trading_change_is_the_original():
         assert all(abs(g - x) <= max(.5, .005 * size[c]) for g, x in zip(got[c], a)), (c, got[c], a)
     top = lambda v: sorted(v, key=lambda c: -v[c][0])[:50]                                      # noqa: E731
     assert top(got) == top(q['answers'])
+
+
+def test_sector_trading_change_is_the_original(key):
+    """'업종비중' 시트 세 장(전체 117줄 · 코스닥 114줄 · 업종지수와 테마 81줄)의 네 칸 — sector_tv.py"""
+    import sector_tv as tv
+    path = os.path.join(os.path.dirname(HERE), 'sector_tv.json.gz')
+    if not os.path.exists(path):
+        pytest.skip('정답지에 업종 거래대금 세 장이 없음')
+    with gzip.open(path, 'rt', encoding='utf-8') as f:
+        s = json.load(f)
+    q, t = key['d0928'], s['target']
+    lists = {**q['lists'], t: {**q['lists'][t], 'wi': {**q['lists'][t]['wi'], **s['lists']}}}
+    outside = {d: {**v, **{c: r[d] for c, r in s['pref'].items() if d in r}} for d, v in q['outside'].items()}
+    basis = ob.Basis(lists, outside, {**{c: tuple(v) for c, v in q['names'].items()}, **{c: (c, 'pref', 'KOSPI') for c in s['pref']}})
+    p = tv.compute([dict(zip(COLS, r)) for r in q['rows']] + basis.market_rows(q['days']), basis, s['small'], {**q['market'], **s['market']}, t)
+    assert p['buy_date'] == '2026-09-23'
+    hit = {}
+    for tab, ans in s['answers'].items():
+        got = {('G2' + r[0][1:] if tab == 'ksq' else r[0]): r[2:] for r in p[tab]}
+        assert set(got) == set(ans)
+        n = [0, 0, 0, 0, 0]                                  # 거래대금 두 칸 · 산 금액 두 칸 · 견준 줄 수
+        for k, o in ans.items():
+            if got[k][0] is None:                            # 종목이 없는 줄 — 원본에는 0이나 엉뚱한 값
+                assert o[2:] == [0, 0]
+                continue
+            near = max(1, .005 * s['size'][tab][k])          # 거래대금은 그 업종 거래대금의 0.5%까지(받은 시각이 조금 다름)
+            for i in range(4):
+                n[i] += abs(got[k][i] - o[i]) <= (near if i < 2 else .2)
+            n[4] += 1
+        hit[tab] = n
+    assert hit['wics'][4] == 116 and hit['ksq'][4] == 105 and hit['wi'][4] == 81
+    assert hit == TV3, hit
+
+
+# 못 맞춘 칸 — 거래대금: 코스닥 보험 · 손해보험(원본의 평균이 0), 고배당 70(원본의 오늘 값이 제 평균과 어긋남), 게임 테마 20일 하나
+# 산 금액: 창업투자가 든 줄 셋씩 · 업종지수 둘(우리 명단에 없는 스팩 한 종목 1.4억)
+TV3 = {'wics': [116, 116, 113, 113, 116], 'ksq': [103, 103, 102, 102, 105], 'wi': [80, 79, 79, 79, 81]}

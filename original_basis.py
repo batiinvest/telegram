@@ -8,10 +8,10 @@
 [저장] market_snapshot 두 종류. 하루에 한 줄, KEEP_DAYS일 보관(market_data와 같음).
   basis_lists — 그날 소속 {from, mid: {WICS 중분류: '코드 코드 …'}, wi: {지수: '…'}, etf: {ETF: '…'}}
                 from = 그 목록이 실제로 나온 날. 당일 목록은 저녁 늦게 올라와서 그날 밤은 앞날 목록을 쓰고 다음 회차에 바꾼다.
-  basis_rows  — 명단 밖 종목 {rows: {코드: [종가, 시총, 거래대금, 외국인 순매수(주), 기관 순매수(주), 사모, 투신, 연기금, 외국인 매수대금(백만원)]},
+  basis_rows  — 명단 밖 종목(스팩 · 리츠 · 테마 지수에 든 우선주) {rows: {코드: [종가, 시총, 거래대금, 외국인 순매수(주), 기관 순매수(주), 사모, 투신, 연기금, 외국인 매수대금(백만원)]},
                 names: {코드: [이름, 종류]}}
 
-[쓰는 곳] collect_leading(업종 거래대금) · collect_sector_flow(업종지수 수급).
+[쓰는 곳] collect_leading(업종 거래대금) · sector_tv(업종별 거래대금 변화) · collect_sector_flow(업종지수 수급).
   종목을 고르는 조건(lead_flags)과 화면의 종목 목록에는 넣지 않는다 — 원본 종목 목록에도 스팩 · 리츠가 없다.
 """
 import logging
@@ -37,15 +37,39 @@ MIDS = ('G1010', 'G1510', 'G2010', 'G2020', 'G2030', 'G2510', 'G2520', 'G2530', 
         'G3520', 'G4010', 'G4020', 'G4030', 'G4040', 'G4050', 'G4510', 'G4520', 'G4530', 'G4535', 'G4540', 'G5010', 'G5020', 'G5510')
 WI26 = ('WI100', 'WI110', 'WI200', 'WI210', 'WI220', 'WI230', 'WI240', 'WI250', 'WI260', 'WI300', 'WI310', 'WI320', 'WI330', 'WI340',
         'WI400', 'WI410', 'WI500', 'WI510', 'WI520', 'WI600', 'WI610', 'WI620', 'WI630', 'WI640')
-WTHEME = ('WSI0103', 'WTI0501', 'WTI0103', 'WTI0101', 'WTI0102', 'WTI0401')       # 테마 지수 — 비중 상한 목록(ceil_yn=1)으로만 준다
+WI28 = WI26 + ('WI700', 'WI800')                                                  # 통신서비스 · 유틸리티 — 쏠림지수의 26개에는 없고 '업종비중' 표에는 있다
+WTHEME = ('WSI0103', 'WTI0501', 'WTI0103', 'WTI0101', 'WTI0102', 'WTI0401', 'WTI0502')   # 테마 지수 — 비중 상한 목록(ceil_yn=1)으로만 준다
 MID_OF_KIND = {'spac': 'G4030', 'reit': 'G4050'}                                  # 공식 목록에 아직 없는 새 종목의 업종
 COLS = ('price', 'market_cap', 'trading_value', 'foreign_net_buy', 'institution_net_buy',
         'pef_buy_amt', 'trust_buy_amt', 'pension_buy_amt', 'foreign_buy_amt')
 
+# 세부 업종지수 = 부모 지수를 WICS 소분류로 나눈 것 {세부: (부모, 소분류 …)}. 소분류가 없으면 부모와 같은 지수.
+# 목록이 공개되지 않아 2026-09-28 원본 '관심도db'의 21칸(거래대금 셋 + 투신 · 사모 · 연기금 매수대금 6일)으로 풀었다. 세부를 더하면 부모와
+# 0.01억까지 같아서 짝이 하나로 정해진다. 12-27에 시가총액만 보고 고른 짝 가운데 생명과학 · 복합기업 · KSQ 자동차부품이 틀려 있었다.
+WI_PARTS = {
+    'WI10010': ('WI100',), 'WI11010': ('WI110',), 'WI21010': ('WI210',), 'WI24010': ('WI240',), 'WI26010': ('WI260',), 'WI32010': ('WI320',),
+    'WI51010': ('WI510',), 'WI52010': ('WI520',), 'WI62010': ('WI620',), 'WI70010': ('WI700',), 'WI80010': ('WI800',),
+    'WI20010': ('WI200', 'G151030', 'G151060'), 'WI20020': ('WI200', 'G151040'),
+    'WI22010': ('WI220', 'G201020', 'G201025', 'G201030'), 'WI22020': ('WI220', 'G201035'),
+    'WI23010': ('WI230', 'G201060'), 'WI23020': ('WI230', 'G201040'),
+    'WI25010': ('WI250', 'G201050'), 'WI25020': ('WI250', 'G201070'), 'WI25030': ('WI250', 'G201010', 'G202010'),
+    'WI30010': ('WI300', 'G251020'), 'WI30020': ('WI300', 'G251010'),
+    'WI31010': ('WI310', 'G252065'), 'WI31020': ('WI310', 'G252060'), 'WI31030': ('WI310', 'G252040', 'G252070'), 'WI31040': ('WI310', 'G252050'),
+    'WI33010': ('WI330', 'G502010', 'G502020', 'G502030'), 'WI33020': ('WI330', 'G256010'),
+    'WI34010': ('WI340', 'G255030'), 'WI34020': ('WI340', 'G255010', 'G255020', 'G255040'),
+    'WI40010': ('WI400', 'G301010', 'G302010', 'G302020'), 'WI40020': ('WI400', 'G302030'), 'WI40030': ('WI400', 'G303010'),
+    'WI41010': ('WI410', 'G352020'), 'WI41020': ('WI410', 'G352010', 'G352030'), 'WI41030': ('WI410', 'G351010', 'G351020', 'G351030'),
+    'WI50010': ('WI500', 'G401010'), 'WI50020': ('WI500', 'G403020', 'G403030', 'G403040', 'G405020'),
+    'WI60010': ('WI600', 'G451020', 'G451030', 'G502050'), 'WI60020': ('WI600', 'G502040'),
+    'WI61010': ('WI610', 'G452010'), 'WI61020': ('WI610', 'G452015'), 'WI61030': ('WI610', 'G452020'), 'WI61040': ('WI610', 'G452030', 'G452040'),
+    'WI63010': ('WI630', 'G453510'), 'WI63020': ('WI630', 'G453520'), 'WI64010': ('WI640', 'G454010'), 'WI64020': ('WI640', 'G454020'),
+}
+SMALL_OF_KIND = {'spac': 'G403020', 'reit': 'G405020'}      # 원본은 스팩을 창업투자에 센다
+
 # ── 원본 「외국인기관수급오실레이터 (업종)」 시트의 묶음 — 차례와 이름 그대로 ──────────────────
 #   시장   그 시장 전 종목                     wi    공식 지수 목록(+ 목록에 아직 없는 상장사, members 참고)
 #   theme  공식 테마 지수 목록                 etf   그 KRX 지수를 따라가는 ETF의 구성종목(거래소 지수 목록은 공개되지 않는다)
-#   small  WICS 소분류                        sub   지수 목록 안에서 고른 WICS 소분류 — 세부 지수는 목록이 없어 시가총액이 원본과 맞는 짝을 찾았다
+#   small  WICS 소분류                        sub   세부 업종지수 — WI_PARTS의 부모 지수와 소분류
 #   마지막 칸 = 그 시장 종목만
 INDEXES = (
     ('IKS001', '코스피', 'market', 'KOSPI', None),
@@ -56,7 +80,7 @@ INDEXES = (
     ('IKR151', 'KRX 2차전지 TOP 10 지수', 'etf', '364980', None),
     ('IKR101', 'KRX 자동차', 'etf', '091180', None),
     ('IKR152', 'KRX 바이오 TOP 10 지수', 'etf', '364970', None),
-    ('WI60010', '소프트웨어', 'sub', ('WI600', 'G451020', 'G451030', 'G502050'), None),
+    ('WI60010', '소프트웨어', 'sub', 'WI60010', None),
     ('G551020', '가스유틸리티', 'small', ('G551020',), None),
     ('G24530', 'KSQ 반도체와반도체장비', 'wi', 'WI620', 'KOSDAQ'),
     ('IKR102', 'KRX 반도체', 'etf', '091160', None),
@@ -66,12 +90,12 @@ INDEXES = (
     ('G203030', '해운사', 'small', ('G203030',), None),
     ('WI240', '조선', 'wi', 'WI240', None),
     ('IKR142', 'KRX K콘텐츠', 'etf', '266360', None),
-    ('WI30020', '자동차부품', 'sub', ('WI300', 'G201050', 'G251010', 'G453520'), None),
-    ('WI30010', '자동차', 'sub', ('WI300', 'G251020'), None),
-    ('WI23020', '전기장비', 'sub', ('WI230', 'G201040'), None),
+    ('WI30020', '자동차부품', 'sub', 'WI30020', None),
+    ('WI30010', '자동차', 'sub', 'WI30010', None),
+    ('WI23020', '전기장비', 'sub', 'WI23020', None),
     ('WTI0101', 'WISE 여행레저 지수', 'theme', 'WTI0101', None),
     ('IKR140', 'KRX 경기소비재', 'etf', '266390', None),
-    ('WI40010', '식품,음료', 'sub', ('WI400', 'G301010', 'G302010', 'G302020'), None),
+    ('WI40010', '식품,음료', 'sub', 'WI40010', None),
     ('IKR111', 'KRX 건설', 'etf', '117700', None),
     ('IKR143', 'KRX 정보기술', 'etf', '266370', None),
     ('IKR115', 'KRX 보험', 'etf', '140700', None),
@@ -87,7 +111,7 @@ INDEXES = (
     ('WI260', '운송', 'wi', 'WI260', None),
     ('WI300', '자동차', 'wi', 'WI300', None),
     ('WI320', '호텔,레저서비스', 'wi', 'WI320', None),
-    ('WI33010', '미디어', 'sub', ('WI330', 'G502010', 'G502020', 'G502030'), None),
+    ('WI33010', '미디어', 'sub', 'WI33010', None),
     ('WI340', '소매(유통)', 'wi', 'WI340', None),
     ('WI400', '필수소비재', 'wi', 'WI400', None),
     ('WI410', '건강관리', 'wi', 'WI410', None),
@@ -104,15 +128,15 @@ INDEXES = (
     ('IKR113', 'KRX 기계장비', 'etf', '102960', None),
     ('IKR112', 'KRX 증권', 'etf', '102970', None),
     ('G4530', '반도체와반도체장비', 'wi', 'WI620', None),
-    ('WI41020', '생명과학', 'sub', ('WI410', 'G351020', 'G351030', 'G352010'), None),
-    ('WI31010', '화장품', 'sub', ('WI310', 'G252065'), None),
+    ('WI41020', '생명과학', 'sub', 'WI41020', None),
+    ('WI31010', '화장품', 'sub', 'WI31010', None),
     ('WTI0401', 'WISE 게임 테마 지수', 'theme', 'WTI0401', None),
     ('WI262010', 'KSQ 반도체', 'wi', 'WI620', 'KOSDAQ'),
-    ('WI240010', 'KSQ 식품,음료', 'sub', ('WI400', 'G301010', 'G302010', 'G302020'), 'KOSDAQ'),
-    ('WI233010', 'KSQ 미디어', 'sub', ('WI330', 'G502010', 'G502020', 'G502030'), 'KOSDAQ'),
-    ('WI230020', 'KSQ 자동차부품', 'sub', ('WI300', 'G251010', 'G251020'), 'KOSDAQ'),
-    ('WI41010', '제약', 'sub', ('WI410', 'G352020'), None),
-    ('WI25010', '복합기업', 'sub', ('WI250', 'G201050', 'G451020'), None),
+    ('WI240010', 'KSQ 식품,음료', 'sub', 'WI40010', 'KOSDAQ'),
+    ('WI233010', 'KSQ 미디어', 'sub', 'WI33010', 'KOSDAQ'),
+    ('WI230020', 'KSQ 자동차부품', 'sub', 'WI30020', 'KOSDAQ'),
+    ('WI41010', '제약', 'sub', 'WI41010', None),
+    ('WI25010', '복합기업', 'sub', 'WI25010', None),
     ('IKR141', 'KRX 필수소비재', 'etf', '266410', None),
     ('WI330', '미디어,교육', 'wi', 'WI330', None),
     ('G201010', '우주항공과국방', 'small', ('G201010',), None),
@@ -149,9 +173,9 @@ def fetch_lists(day: str) -> dict | None:
     if not one('G4530')[1]:
         return None
     with ThreadPoolExecutor(3) as ex:
-        got = dict(ex.map(one, MIDS + WI26 + WTHEME))
+        got = dict(ex.map(one, MIDS + WI28 + WTHEME))
     return {'mid': {c: ' '.join(sorted(got[c])) for c in MIDS if got[c]},
-            'wi': {c: ' '.join(sorted(got[c])) for c in WI26 + WTHEME if got[c]},
+            'wi': {c: ' '.join(sorted(got[c])) for c in WI28 + WTHEME if got[c]},
             'miss': [c for c, v in got.items() if not v]}
 
 
@@ -182,17 +206,14 @@ def merge_lists(prev: dict | None, got: dict | None, etf: dict | None, day: str)
     return out
 
 
-def members(row: dict, small: dict, market: dict, outside: dict) -> dict:
-    """그날 줄 → {지수: {코드}}.
+def wi_sets(row: dict, small: dict, outside: dict) -> dict:
+    """그날 줄 → {에프앤가이드 지수 · 테마 지수: {코드}} — 우선주는 목록에 있으면 그대로 둔다.
 
-    small   {코드: WICS 소분류 7자리} · market {코드: 시장} — 우리 명단 종목
-    outside {코드: 종류} — 명단 밖 종목(스팩 · 리츠). 시장은 market에 함께 넣어 부른다
-
-    공식 지수 목록에는 아직 편입 심사를 안 거친 상장사가 빠져 있는데 원본 시가총액에는 들어 있다. 그런 종목은 같은 소분류가
-    가장 많이 든 지수로 보낸다(09-28 원본과 시가총액이 0.4% 안에서 맞음). 리츠는 은행(WI500)에 든다.
+    공식 지수 목록에는 아직 편입 심사를 안 거친 상장사가 빠져 있는데 원본 숫자에는 들어 있다. 그런 종목은 같은 소분류가
+    가장 많이 든 지수로 보낸다(09-28 원본과 시가총액 · 거래대금이 0.4% 안에서 맞음). 스팩은 창업투자가 든 지수로, 리츠는 은행(WI500)으로 간다.
     """
     wi = {k: set(v.split()) for k, v in (row.get('wi') or {}).items()}
-    home = {c: k for k in WI26 for c in wi.get(k, ())}
+    home = {c: k for k in WI28 for c in wi.get(k, ())}
     vote = defaultdict(Counter)
     for c, k in home.items():
         if small.get(c):
@@ -202,6 +223,18 @@ def members(row: dict, small: dict, market: dict, outside: dict) -> dict:
             wi[vote[s].most_common(1)[0][0]].add(c)
     if 'WI500' in wi:
         wi['WI500'] |= {c for c, kind in outside.items() if kind == 'reit'}
+    return wi
+
+
+def members(row: dict, small: dict, market: dict, outside: dict) -> dict:
+    """그날 줄 → {지수: {코드}} — 업종지수 수급(INDEXES)용.
+
+    small   {코드: WICS 소분류 7자리} · market {코드: 시장} — 우리 명단 종목
+    outside {코드: 종류} — 명단 밖 종목(스팩 · 리츠 · 우선주). 시장은 market에 함께 넣어 부른다
+    우선주는 뺀다 — 원본의 지수 시가총액과 코스피 합계에 들어 있지 않다(거래대금 · 매수대금에는 들어 있어 sector_tv는 센다).
+    """
+    wi = wi_sets(row, small, outside)
+    pref = {c for c, kind in outside.items() if kind == 'pref'}
     out = {}
     for code, _, rule, arg, mkt in INDEXES:
         if rule == 'market':
@@ -213,23 +246,30 @@ def members(row: dict, small: dict, market: dict, outside: dict) -> dict:
         elif rule == 'small':
             got = {c for c, s in small.items() if s in arg} | set(EXTRA_SMALL.get(code, ()))
         else:
-            got = {c for c in wi.get(arg[0], ()) if small.get(c) in arg[1:]}
-        out[code] = {c for c in got if market.get(c) == mkt} if mkt else set(got)
+            got = part_of(arg, wi, small)
+        got = got - pref
+        out[code] = {c for c in got if market.get(c) == mkt} if mkt else got
     return out
+
+
+def part_of(code: str, wi: dict, small: dict) -> set:
+    """세부 업종지수의 종목 — small에 스팩 · 리츠의 소분류가 없으면 그 종목은 부모에만 든다."""
+    parent, *subs = WI_PARTS[code]
+    return {c for c in wi.get(parent, ()) if small.get(c) in subs} if subs else set(wi.get(parent, ()))
 
 
 def mid_map(row: dict | None, now: dict, outside: dict) -> dict:
     """그날 WICS 중분류 {코드: 5자리} — 공식 목록이 먼저, 없는 종목은 now(지금 분류)와 종류로."""
-    out = {**now, **{c: MID_OF_KIND[k] for c, k in outside.items()}}
+    out = {**now, **{c: MID_OF_KIND[k] for c, k in outside.items() if k in MID_OF_KIND}}   # 우선주는 업종에 세지 않는다(원본과 같음)
     for mid, codes in ((row or {}).get('mid') or {}).items():
         out.update(dict.fromkeys(codes.split(), mid))
     return out
 
 
-# ── 명단 밖 종목 — 스팩 · 리츠 ────────────────────────────────────────────────
+# ── 명단 밖 종목 — 스팩 · 리츠 · 지수에 든 우선주 ────────────────────────────────────────────────
 
-def outside_codes(active: set) -> dict:
-    """지금 상장돼 있지만 우리 명단에 없는 스팩 · 리츠 → {코드: (이름, 종류, 시장)}. 이름에 '스팩'이 든 보통 회사(아인스팩씨엔에스)는 active라 빠진다."""
+def outside_codes(active: set, pref: set = frozenset()) -> dict:
+    """지금 상장돼 있지만 우리 명단에 없는 스팩 · 리츠, 그리고 테마 지수 목록에 든 우선주(pref에서) → {코드: (이름, 종류, 시장)}. 이름에 '스팩'이 든 보통 회사(아인스팩씨엔에스)는 active라 빠진다."""
     import io
     import zipfile
 
@@ -252,6 +292,8 @@ def outside_codes(active: set) -> dict:
                 out[code] = (name, 'spac', market)
             elif group in ('RT', 'MF'):                      # MF = 리츠처럼 부동산을 담은 회사형 펀드(맵스리얼티 한 종목)
                 out[code] = (name, 'reit', market)
+            elif code in pref:                               # WISE 고배당 70에 드는 우선주 몇 종목
+                out[code] = (name, 'pref', market)
     return out
 
 
@@ -372,7 +414,8 @@ def sync(sb, active: set, days: list, dry: bool = False) -> Basis:
 
     # ① 그날 소속 — 당일 목록이 아닌 날(최근 것부터)만 다시 받는다
     # (몇 칸이 빈 날은 사흘까지만 — 지수가 없어지면 날마다 되풀이해 묻게 된다)
-    todo = [d for d in days if (have.lists.get(d) or {}).get('from') != d or (d in days[-3:] and have.lists[d].get('miss'))][-REFETCH:]
+    todo = [d for d in days if (have.lists.get(d) or {}).get('from') != d
+            or (d in days[-3:] and (have.lists[d].get('miss') or {*WI28, *WTHEME} - set(have.lists[d].get('wi') or ())))][-REFETCH:]
     fresh, etf = {}, {}
     try:
         etf = fetch_etfs()
@@ -395,7 +438,8 @@ def sync(sb, active: set, days: list, dry: bool = False) -> Basis:
     # ② 명단 밖 종목
     changed, failed = {}, 0
     try:
-        names = outside_codes(active)
+        newest = have.lists.get(last) or have.list_of(last) or {}
+        names = outside_codes(active, {c for t in WTHEME for c in (newest.get('wi') or {}).get(t, '').split()} - active)
         yesterday = _back(date.today().isoformat(), 1)
         got, failed = fetch_outside(names, set(days), [min(last, yesterday)])
         have.names.update(names)

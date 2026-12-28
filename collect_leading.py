@@ -214,6 +214,7 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
     """업종 관심도 — 원본 「외국인기관수급오실레이터 (업종)」 업종비중 시트.
 
     rows에는 스팩 · 리츠도 들어온다 — 원본 업종 거래대금이 센다. mid_of는 판정일의 업종 하나를 20일 모두에 쓴다(원본과 같음).
+    값이 여러 묶음이면(튜플) 그 묶음마다 더한다 — sector_tv.py가 대 · 중 · 소분류와 업종지수를 한 번에 셈한다.
     둘 다 장부(original_basis.py)에서 온다. 지난 날 거래대금은 확정값, 판정일은 장 마감 값이다(collect_flow_empty.sync_buy).
     거래대금: 판정일 합, 최근 5·20거래일 평균(판정일 포함 — DataGuide 5일평균거래대금과 같게).
       원본은 '최근일 − 5일평균', '최근일 − 20일평균'(억원)을 본다.
@@ -227,14 +228,17 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
     buy = defaultdict(lambda: defaultdict(float))
     buy_rows = defaultdict(int)
     for r in rows:
-        mid = mid_of.get(r['stock_code'])
-        if not mid or r['base_date'] > target:
+        mids = mid_of.get(r['stock_code'])
+        if not mids or r['base_date'] > target:
             continue
+        mids = (mids,) if isinstance(mids, str) else mids
         if r['trading_value']:
-            tv[mid][r['base_date']] += r['trading_value']
+            for mid in mids:
+                tv[mid][r['base_date']] += r['trading_value']
         vals = [r.get(k) for k in BUY3]
         if any(v is not None for v in vals):
-            buy[mid][r['base_date']] += sum(v or 0 for v in vals) * 1e6
+            for mid in mids:
+                buy[mid][r['base_date']] += sum(v or 0 for v in vals) * 1e6
             buy_rows[r['base_date']] += 1
     # 매수대금이 '대부분 종목'에 있는 날만 — 일부만 채워진 날(수집 도중·당일)은 합이 작게 나온다
     top = max(buy_rows.values(), default=0)
@@ -245,7 +249,7 @@ def sector_interest(rows: list, mid_of: dict, target: str) -> dict:
         t = tv[mid]
         o = {'tv_now': t.get(target)}
         for n in (5, 20):
-            w = [t[d] for d in tv_days[-n:] if d in t]
+            w = [t.get(d, 0.0) for d in tv_days[-n:]]          # 거래가 한 건도 없던 날은 0(작은 묶음에만 있다)
             o[f'tv_avg{n}'] = sum(w) / len(w) if len(w) == n else None
         if buy_days:
             b = buy[mid]
@@ -612,7 +616,7 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
 
     latest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data
     target = latest[0]['base_date']
-    companies = fetch_all_pages(sb.table('companies').select('code,name,wics_code,wics_mid')
+    companies = fetch_all_pages(sb.table('companies').select('code,name,market,wics_code,wics_mid')
                                 .eq('active', True).order('code'))
     mid_of = {c['code']: (c['wics_code'] or '')[:5] for c in companies if c.get('wics_code')}
     ind_of = {c['code']: c['wics_code'] for c in companies if c.get('wics_code')}   # 소분류 7자리
@@ -641,7 +645,7 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
     rows = _load_window(companies, since)
     flows, flow_days = sector_flows(rows, mid_of, target)
     # 업종 거래대금은 원본처럼 상장 종목 전부로 — 스팩 · 리츠와 그날 업종은 장부에서 읽는다. 종목 조건에는 넣지 않는다
-    out_rows, mid_all = [], mid_of
+    basis, out_rows, mid_all = None, [], mid_of
     try:
         import original_basis
         basis = original_basis.sync(sb, {c['code'] for c in companies}, sorted({r['base_date'] for r in rows if r['base_date'] <= target}), dry)
@@ -655,6 +659,12 @@ def run(dry: bool = False, rs: bool = True, keep_rs: bool = False) -> dict:
         trading_change.run(sb, rows, target, dry)
     except Exception as e:
         log.warning(f'[주도업종] 거래대금 변화 표를 적지 못했습니다: {e}')
+    # 업종별 거래대금 변화(원본 '업종비중' 세 장) — 장부가 있어야 셈한다
+    try:
+        import sector_tv
+        sector_tv.run(sb, rows + out_rows, basis, ind_of, {c['code']: c['market'] for c in companies}, target, dry)
+    except Exception as e:
+        log.warning(f'[주도업종] 업종별 거래대금 변화 표를 적지 못했습니다: {e}')
     lists = buy_lists_by_day(rows, target)
     buys = buy_ranks(lists, mid_of)
     kospi = kospi_closes(sb, (date.today() - timedelta(days=KOSPI_BACK)).strftime('%Y%m%d'), target)
