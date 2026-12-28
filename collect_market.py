@@ -933,9 +933,19 @@ def collect_investor_trend(all_listed: bool = False, max_workers: int = 5,
     log.info(f"[투자자수급] 완료: {updated}개 갱신 / 조회·미매칭 {failed}개")
     return updated, failed
 
+def flow_of(row):
+    """inquire-investor 행 → (외국인, 기관) 순매수 수량"""
+    return safe_int(row.get('frgn_ntby_qty')), safe_int(row.get('orgn_ntby_qty'))
+
+
 def fetch_investor_history(code):
-    """단일 종목 inquire-investor 응답(최대 ~30거래일)을 {base_date:(foreign,institution)} 로 반환.
-    값 없는(빈) 행 제외. fetch_investor_one 과 같은 API, 전체 행 사용 (수급 백필용)."""
+    """단일 종목 inquire-investor 응답(최대 ~30거래일)을 {base_date:(foreign,institution)} 로 반환. (수급 백필용)"""
+    return {d: flow_of(r) for d, r in fetch_investor_rows(code).items()}
+
+
+def fetch_investor_rows(code):
+    """단일 종목 inquire-investor 원자료(최대 ~30거래일) {base_date: 행}. 값 없는(빈) 행 제외.
+    fetch_investor_one 과 같은 API, 전체 행 사용. 산 · 판 수량까지 필요할 때(그날 거래가 없던 투자자 가리기)."""
     try:
         data = kis_auth.call_api(
             tr_id="FHKST01010900",
@@ -957,7 +967,7 @@ def fetch_investor_history(code):
         if f == '' and o == '':
             continue
         bd = f"{bsop[:4]}-{bsop[4:6]}-{bsop[6:8]}"
-        hist[bd] = (safe_int(row.get('frgn_ntby_qty')), safe_int(row.get('orgn_ntby_qty')))
+        hist[bd] = row
     return hist
 
 

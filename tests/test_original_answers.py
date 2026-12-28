@@ -266,3 +266,40 @@ def test_sector_trading_change_is_the_original(key):
 # 못 맞춘 칸 — 거래대금: 코스닥 보험 · 손해보험(원본의 평균이 0), 고배당 70(원본의 오늘 값이 제 평균과 어긋남), 게임 테마 20일 하나
 # 산 금액: 창업투자가 든 줄 셋씩 · 업종지수 둘(우리 명단에 없는 스팩 한 종목 1.4억)
 TV3 = {'wics': [116, 116, 113, 113, 116], 'ksq': [103, 103, 102, 102, 105], 'wi': [80, 79, 79, 79, 81]}
+
+
+# ── 종목 수급 위치 (정답지 = 같은 폴더의 flow_position.json.gz) ─────────────────────────
+FP = os.path.join(os.path.dirname(HERE), 'flow_position.json.gz')
+
+
+@pytest.mark.skipif(not os.path.exists(FP), reason='수급 위치 정답지가 이 컴퓨터에 없음')
+@pytest.mark.parametrize('last, zone, empty, extra', [('2026-12-23', 22, 8, ['950170']), ('2026-10-28', 39, 16, [])])
+def test_flow_position_is_the_original(last, zone, empty, extra):
+    """원본 1400종목 파일의 순매수 금액 · 시가총액을 우리 표의 모양(거래 없던 날 0, 멈춘 날 0/0, 그날만 표시)으로 넣은 결과.
+
+    지난 날에 한쪽 투자자만 빈칸인 종목(약 120)을 빼면 전부 같다. 그 지난 빈칸은 KIS가 가려 주지 않아 0으로 센다 — 남은 차이는 이것뿐이다."""
+    import collect_flow_empty as fe
+    with gzip.open(FP, 'rt', encoding='utf-8') as f:
+        q = json.load(f)[last]
+    dates, cut = q['dates'], q['dates'][-fe.SPAN]
+    band = lambda p: sum(p >= t for t in (10, 25, 75, 90))                                      # noqa: E731
+    n = far = gone = 0
+    ours = []
+    for c, s in q['stocks'].items():
+        days = {d: {'f': f or 0, 'i': i or 0, 'p': 1, 'cap': cap, 'v': None if f is None and i is None else 1}
+                for d, f, i, cap in zip(dates, s['f'], s['i'], s['cap']) if cap}
+        tag = ('f' if s['f'][-1] is None else '') + ('i' if s['i'][-1] is None else '')
+        if tag and dates[-1] in days:
+            days[dates[-1]]['b'] = tag
+        got = (fe._stat(days, dates, cut)[0] or {}).get('gauge', {}).get('p')
+        if s['p'] is None:
+            ours += [c] if got is not None else []
+            continue
+        assert got is not None, c
+        p = s['p'] * 100
+        far += band(p) != band(got)
+        gone += (p < fe.POS_EMPTY) != (got < fe.POS_EMPTY)
+        if not any((f is None) != (i is None) for f, i in zip(s['f'][:-1], s['i'][:-1])):
+            n += 1
+            assert abs(got - p) <= .0501, (c, got, p)
+    assert n >= 1230 and far <= zone and gone <= empty and ours == extra

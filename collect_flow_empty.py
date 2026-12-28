@@ -83,6 +83,7 @@ POS_WIN, POS_MIN, POS_D = 60, 20, 5
 POS_EMPTY, POS_TURN, POS_TOP = 25, 75, 90
 
 # ── 이 모듈 고유 ─────────────────────────────────────────────────────────────
+BLANK_KIND = 'flow_blank'   # market_snapshot — 그날 사지도 팔지도 않은 투자자가 있는 종목 {tags: {code: 'f'|'i'|'fi'}}
 MIN_PEERS = 10        # 순위를 매길 최소 집단 크기 — 이보다 작으면 한 단계 위 분류로
 LOOKBACK_DAYS = 200   # 63거래일을 담기 위한 달력일 여유
 SYNC_DAYS = 45        # 매일 정산 범위(달력일) — inquire-investor 30거래일을 덮는다
@@ -134,34 +135,61 @@ def _quad(x: float, y: float) -> str:
 
 
 def _net(day: dict | None) -> float | None:
-    """외국인+기관 순매수 주식수 (FM.inv='both' 기본값과 동일)."""
-    if not day:
+    """외국인+기관 순매수 주식수 (FM.inv='both' 기본값과 동일). None = 그날은 빈칸.
+
+    빈칸(2026-12-28, 원본 1400종목 파일과 같게):
+      · 둘 다 0인 날 — 거래가 멈춘 날. 원본은 12-23 파일의 멈춘 날 1,563개가 모두 빈칸이다(우리 표엔 0/0으로 채워진다)
+      · 'b' 표시가 있는 날 — 판정일에 외국인이나 기관이 사지도 팔지도 않은 종목(_blank_tag). 한쪽만 없어도 합이 빈칸이다
+    """
+    if not day or day.get('b'):
         return None
     f, i = day['f'], day['i']
-    if f is None and i is None:
+    if not f and not i:
         return None
     return (f or 0) + (i or 0)
 
 
+def _ema(prev: float | None, x: float, k: float, gap: int = 1) -> float:
+    """EMA 한 걸음. gap = 앞 값에서 지난 날수 — 빈칸을 건넜으면 앞 값의 무게가 그만큼 준다(pandas ewm adjust=False와 같게)."""
+    if prev is None:
+        return x
+    if gap == 1:
+        return prev + k * (x - prev)
+    old = (1 - k) ** gap
+    return (old * prev + k * x) / (old + k)
+
+
 def _macd_hist(ser: list) -> list:
-    """[(date, x)] → [(date, MACD − 시그널)]. EMA는 첫 값에서 시작한다(엑셀·수급 지도와 같게)."""
+    """[(date, x)] → [(date, MACD − 시그널)]. EMA는 첫 값에서 시작한다(엑셀·수급 지도와 같게).
+
+    x가 None인 날(빈칸)은 MACD가 앞 값을 이어 가고 시그널만 따라붙는다 — 그날도 오실레이터 값이 있다.
+    """
     kf, ks, kg = 2 / (MACD_FAST + 1), 2 / (MACD_SLOW + 1), 2 / (MACD_SIG + 1)
     ef = es = sg = None
-    out = []
+    gap, out = 1, []
     for d, x in ser:
-        ef = x if ef is None else ef + kf * (x - ef)
-        es = x if es is None else es + ks * (x - es)
+        if x is not None:
+            ef, es, gap = _ema(ef, x, kf, gap), _ema(es, x, ks, gap), 1
+        elif ef is None:
+            continue                       # 첫 값이 나오기 전
+        else:
+            gap += 1
         macd = ef - es
-        sg = macd if sg is None else sg + kg * (macd - sg)
+        sg = _ema(sg, macd, kg)
         out.append((d, macd - sg))
     return out
 
 
-def _osc_window(base: list, dates: list) -> list:
+def _osc_window(base: list, dates: list, carry: bool = False) -> list:
     """5일 비율 [(date, x)] → 수급 오실레이터. 원본처럼 dates의 최근 OSC_DAYS거래일 자료만 쓴다 —
-    창 안에서 5일 합이 처음 생기는 날(창의 OSC_N번째 날)부터 EMA를 시작한다. dates는 그날까지의 거래일."""
+    창 안에서 5일 합이 처음 생기는 날(창의 OSC_N번째 날)부터 EMA를 시작한다. dates는 그날까지의 거래일.
+
+    carry = 5일 비율이 없는 날도 앞 값을 이어 한 점으로 센다(종목). 업종은 빈 날이 없어 쓰지 않는다."""
     i = max(0, len(dates) - OSC_DAYS) + OSC_N - 1
     start = dates[min(i, len(dates) - 1)]
+    if carry:
+        x = dict(base)
+        return _macd_hist([(d, x.get(d)) for d in dates if d >= start])
     return _macd_hist([o for o in base if start <= o[0] <= dates[-1]])
 
 
@@ -196,7 +224,7 @@ def _osc_series(days: dict, dates: list) -> list:
     편인가'(수급 지도 가로축)로 쓴다 — 오실레이터는 평균이 0에 붙어 순위가 무의미하다.
 
     분모를 '당일' 시총으로 잡아 기간 중 주가가 크게 변한 종목의 왜곡을 없앤다.
-    창이 덜 찬 날(결측 포함)은 버려 5일 합산의 의미를 지킨다.
+    다섯 날 가운데 하루라도 빈칸(_net)이면 그날의 비율은 없다 — 오실레이터는 앞 값을 이어 간다(_osc_window carry).
     """
     out = []
     for i in range(OSC_N - 1, len(dates)):
@@ -570,20 +598,67 @@ def _diff(fetched: dict, db: dict) -> list:
     return rows
 
 
+def _blank_tag(row: dict) -> str:
+    """inquire-investor 행 → 그날 사지도 팔지도 않은 투자자. 'f' 외국인 · 'i' 기관 · 'fi' 둘 다 · '' 없음.
+
+    순매수가 0이라도 산 만큼 판 날은 거래가 있던 날이다 — 원본에도 값이 있다(12-23 인포바인 2/2 · 듀켐바이오 205/205).
+    """
+    def none(who):
+        q = [str(row.get(f'{who}_{side}_vol') or '').strip() for side in ('shnu', 'seln')]
+        return all(v and float(v) == 0 for v in q)
+    return ('f' if none('frgn') else '') + ('i' if none('orgn') else '')
+
+
+def _save_blank(sb, day: str, tags: dict) -> None:
+    """그날 거래가 없던 투자자를 적어 둔다 — 다음 날 아침 판정(finish_day)이 다시 묻지 않고 쓴다."""
+    sb.table('market_snapshot').upsert(
+        {'kind': BLANK_KIND, 'base_date': day, 'payload': {'tags': tags}}, on_conflict='kind,base_date').execute()
+    prune_snapshot(sb, 'market_snapshot', BLANK_KIND, (date.fromisoformat(day) - timedelta(days=30)).isoformat())
+
+
+def _blank_tags(sb, day: str, by_code: dict) -> dict:
+    """판정일에 외국인이나 기관의 거래가 없던 종목 → {code: 'f' | 'i' | 'fi'}.
+
+    정산(sync_recent)이 적어 둔 것을 읽는다. 없으면(정산을 건너뛴 날) 그날 순매수가 0인 종목만 KIS에 묻는다.
+    """
+    from collect_market import fetch_investor_rows
+    got = sb.table('market_snapshot').select('payload').eq('kind', BLANK_KIND).eq('base_date', day).limit(1).execute().data
+    if got:
+        return got[0]['payload']['tags']
+    ask = [c for c, days in by_code.items() if day in days and not (days[day]['f'] and days[day]['i'])
+           and (days[day]['f'] or days[day]['i'])]
+    tags, failed = {}, 0
+    with ThreadPoolExecutor(WORKERS) as ex:
+        for code, rows in zip(ask, ex.map(fetch_investor_rows, ask)):
+            if day not in rows:
+                failed += 1
+            elif t := _blank_tag(rows[day]):
+                tags[code] = t
+    log.info(f'[빈집] {day} 거래가 없던 투자자 조회 {len(ask)}종목 → {len(tags)}종목(실패 {failed})')
+    if not failed:
+        _save_blank(sb, day, tags)
+    return tags
+
+
 def sync_recent(sb, codes: list) -> dict:
     """매일 — 전종목 최근 30거래일 수급을 KIS와 맞춘다. 새 날짜 채움 + 사후 수정 반영."""
-    from collect_market import fetch_investor_history   # {date: (foreign, institution)}
+    from collect_market import fetch_investor_rows, flow_of
     t0 = time.time()
     since = (date.today() - timedelta(days=SYNC_DAYS)).isoformat()
 
-    fetched, failed = {}, 0
+    fetched, failed, tags = {}, 0, defaultdict(dict)
     with ThreadPoolExecutor(WORKERS) as ex:
-        for code, hist in zip(codes, ex.map(fetch_investor_history, codes)):
-            if not hist:
+        for code, rows in zip(codes, ex.map(fetch_investor_rows, codes)):
+            if not rows:
                 failed += 1
-            for d, fi in hist.items():
+            for d, r in rows.items():
                 if d >= since:
-                    fetched[(code, d)] = fi
+                    fetched[(code, d)] = flow_of(r)
+                    if t := _blank_tag(r):
+                        tags[d][code] = t
+    if fetched:
+        day = max(d for _, d in fetched)
+        _save_blank(sb, day, tags[day])
     t1 = time.time()
 
     db = _db_flow(sb, codes, since)
@@ -696,14 +771,26 @@ def backfill(start: str, codes: list | None = None) -> dict:
 def _load_flow(sb, codes: list, cutoff: str):
     """수급이 있는 행 → ({code: {date: {f,i,p,cap}}}, 거래일 목록)."""
     by_code, dates = defaultdict(dict), set()
+
+    def add(r):
+        by_code[r['stock_code']][r['base_date']] = {
+            'f': r['foreign_net_buy'], 'i': r['institution_net_buy'],
+            'p': r['price'], 'cap': r['market_cap'], 'v': r['volume'],
+        }
     for rows in _read_weeks(sb, codes, cutoff, 'stock_code,base_date,price,market_cap,volume,'
                                                'foreign_net_buy,institution_net_buy', 'foreign_net_buy'):
         for r in rows:
             dates.add(r['base_date'])
-            by_code[r['stock_code']][r['base_date']] = {
-                'f': r['foreign_net_buy'], 'i': r['institution_net_buy'],
-                'p': r['price'], 'cap': r['market_cap'], 'v': r['volume'],
-            }
+            add(r)
+    if dates:
+        # 오늘 거래가 멈춘 종목 — 수급이 빈 채로 있다가 다음 날 정산이 0/0으로 채운다. 원본은 이 종목도 위치를 낸다
+        last, known = max(dates), set(codes)
+        for r in fetch_all_pages(
+                sb.table('market_data').select('stock_code,base_date,price,market_cap,volume,foreign_net_buy,institution_net_buy')
+                  .gte('base_date', last).lte('base_date', last).is_('foreign_net_buy', 'null').is_('volume', 'null')
+                  .not_.is_('market_cap', 'null').order('stock_code')):
+            if r['stock_code'] in known:
+                add(r)
     return by_code, sorted(dates)
 
 
@@ -730,18 +817,20 @@ def _stat(days: dict, dates: list, cut_date: str):
     cur·pct·칸 = 수급 오실레이터(MACD − 시그널)의 자기 이력 위치,
     avg = 5일 수급 비율의 평균(가로축 '공급강도' 순위용).
     """
+    # 마지막 거래일 자료가 없으면(수집이 빠진 종목) 어제 판정을 오늘 행에 적게 된다 — 적지 않는다.
+    # 거래가 멈춘 종목은 자료가 있고 수급만 빈칸이다. 원본처럼 앞 값을 이어 위치를 낸다(2026-12-28까지는 뺐다)
+    last = days.get(dates[-1])
+    if not last or not last['cap']:
+        return None, 'stale'
+    # 창 내내 한쪽 투자자의 순매수가 0인 종목 — 그 투자자가 늘 빈칸이라 합도 없다. 원본도 위치가 비어 있다(SBS 외국인)
+    act = [d for d in (days.get(x) for x in dates[-OSC_DAYS:]) if d and (d['f'] or d['i'])]
+    if act and not (any(d['f'] for d in act) and any(d['i'] for d in act)):
+        return None, 'oneside'
     base = _osc_series(days, dates)
-    hist = _osc_window(base, dates)   # 최근 77거래일로 계산(원본과 같은 시작점)
+    hist = _osc_window(base, dates, carry=True)   # 최근 77거래일로 계산(원본과 같은 시작점)
     ser = [o for o in hist[OSC_WARMUP:] if o[0] >= cut_date]
     if len(ser) < MIN_SER:
         return None, 'short'
-    # 마지막 거래일 값이 없으면 어제 판정을 오늘 행에 적게 된다 — 적지 않는다
-    if ser[-1][0] != dates[-1]:
-        return None, 'stale'
-    # 거래정지일 — 다음 날 30일 재정산이 그날 수급을 0/0으로 채워 넣어(KIS가 0행을 준다)
-    # 'stale'을 빠져나온다. 거래가 없던 날의 오실레이터 위치는 판정이 아니다
-    if days[dates[-1]].get('v') == 0:
-        return None, 'halted'
     vals = [v for _, v in ser]
     cur = vals[-1]
     # 수급 칸(원본 엑셀의 '상위10%·상위25%·평균·하위25%·하위10%') — Excel PERCENTILE.INC와 같은
@@ -754,6 +843,8 @@ def _stat(days: dict, dates: list, cut_date: str):
     gauge = {'lv': [round(x, 4) for x in (q10[8], q4[2], avg_osc, q4[0], q10[0])],
              'cur': round(cur, 4), 'prev': round(vals[-2], 4)}
     gauge.update(_position([v for _, v in hist]) or {})   # 수급 위치 p·n·d5 (원본 1400종목 파일)
+    if blank := last.get('b') or ('' if last['f'] or last['i'] else 'fi'):
+        gauge['b'] = blank      # 판정일이 빈칸인 투자자 — 화면이 같은 점을 그리게(flow-map.js _fmOscOf)
     return {'cur': cur, 'avg': avg,
             'pct': sum(1 for v in vals if v < cur) / len(vals) * 100,
             'gauge': gauge}, None
@@ -854,6 +945,9 @@ def classify(sb, companies: list | None = None):
         log.warning(f'[빈집] 수급 이력 {len(dates)}거래일 — 판정 불가')
         return {}, (dates[-1] if dates else None), {}
 
+    for code, tag in _blank_tags(sb, dates[-1], by_code).items():
+        if dates[-1] in by_code.get(code, {}):
+            by_code[code][dates[-1]]['b'] = tag
     cut_date = _common_start(by_code, dates)
     stats, skipped = {}, defaultdict(int)
     for code, days in by_code.items():
@@ -872,7 +966,8 @@ def classify(sb, companies: list | None = None):
             'skipped': dict(skipped), 'levels': level_n, 'groups': groups,
             'by_code': by_code, 'flow_dates': dates}
     log.info(f"[빈집] 수급 보유 {len(by_code)}종목 → 판정 {len(verdicts)} "
-             f"(제외: 표본부족 {skipped['short']} · 최신일 수급없음 {skipped['stale']} · 거래정지 {skipped['halted']}) · "
+             f"(제외: 표본부족 {skipped['short']} · 최신일 자료없음 {skipped['stale']} · 한쪽 투자자뿐 {skipped['oneside']}) · "
+             f"그날 빈칸 {sum(1 for s_ in stats.values() if s_['gauge'].get('b'))} · "
              f"창 {info['window']} · 비교집단 " + ' · '.join(f'{k} {v}' for k, v in level_n.items()))
     return verdicts, dates[-1], info
 
@@ -900,7 +995,7 @@ def _write_verdicts(sb, verdicts: dict, target_date: str) -> int:
 
 
 def _clear_dropped(sb, target: str, keep: set, gauge_ok: bool) -> int:
-    """같은 날을 다시 판정할 때 이번엔 빠진 종목(표본부족·거래정지 등)의 옛 판정을 지운다.
+    """같은 날을 다시 판정할 때 이번엔 빠진 종목(표본부족 등)의 옛 판정을 지운다.
 
     PATCH는 이번 판정 종목만 덮어써서, 먼저 돈 판정이 남기면 옛 계산 결과가 표에 그대로 보인다
     (09-28 재판정에서 4행 실측).
