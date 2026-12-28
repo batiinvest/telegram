@@ -228,6 +228,42 @@ def _active_companies(sb) -> list:
           .eq('active', True).order('code'))   # 고유 정렬 — 페이지 경계에서 행이 안 빠진다
 
 
+def _week_spans(since: str, until: str) -> list:
+    """since~until(둘 다 포함)을 달력 7일씩 끊은 [(첫날, 끝날) …] — 겹치거나 빠지는 날이 없다."""
+    out, d, end = [], date.fromisoformat(since), date.fromisoformat(until)
+    while d <= end:
+        out.append((d.isoformat(), min(d + timedelta(days=6), end).isoformat()))
+        d += timedelta(days=7)
+    return out
+
+
+READ_CHUNK = 190     # 한 주(5거래일) × 190종목 = 950행 — 한 번에 받는 1,000행을 안 넘어 쿼리 하나로 끝난다
+
+
+def _read_weeks(sb, codes: list, since: str, cols: str, need: str):
+    """market_data에서 need 칸이 찬 행을 한 주 × 190종목씩 받아 묶음마다 돌려준다(종목 묶음 → 날짜 → 종목 차례).
+
+    2026-12-28까지는 200종목의 전 기간(약 1만 6천 행)을 쿼리 하나로 받으며 1,000행씩 넘겼다. 18:50에 7번째 페이지가 제한 8초를
+    세 번 넘겨(statement timeout 57014) 빈집 판정이 통째로 빠졌다. 매수대금 조회도 처음 읽을 때 7.4초(다시 읽으면 0.3초)라 함께 바꿨다.
+    """
+    ends = [sb.table('market_data').select('base_date').gte('base_date', since)
+              .order('base_date', desc=desc).limit(1).execute().data for desc in (False, True)]
+    if not all(ends):
+        return
+    weeks = _week_spans(ends[0][0]['base_date'], ends[1][0]['base_date'])
+
+    def page(job):
+        chunk, (first, last) = job
+        return fetch_all_pages(
+            _thread_client().table('market_data').select(cols)
+              .in_('stock_code', chunk).gte('base_date', first).lte('base_date', last)
+              .not_.is_(need, 'null')
+              # (base_date, stock_code) 총순서 — PK 기준이라 페이지 경계에서 행이 안 섞인다
+              .order('base_date').order('stock_code'))
+    with ThreadPoolExecutor(4) as ex:
+        yield from ex.map(page, [(codes[i:i + READ_CHUNK], w) for i in range(0, len(codes), READ_CHUNK) for w in weeks])
+
+
 def _db_flow(sb, codes: list, since: str) -> dict:
     """{(code, date): (foreign, institution)} — 수급이 NULL인 행도 포함(존재 확인용)."""
     def page(chunk):
@@ -443,20 +479,8 @@ def _pct_ranks(vals: dict) -> dict:
 def _load_buy_rows(sb, codes: list) -> list:
     """컨셉 계산용 원자료 — 매수대금이 있는 행(stock_code, base_date, market_cap, 매수대금 4종)."""
     since = (date.today() - timedelta(days=CONCEPT_DAYS * 3)).isoformat()
-    cols = list(BUY_COLS)
-
-    def page(chunk):
-        return fetch_all_pages(
-            _thread_client().table('market_data')
-              .select('stock_code,base_date,market_cap,' + ','.join(cols))
-              .in_('stock_code', chunk).gte('base_date', since)
-              .not_.is_('foreign_buy_amt', 'null')
-              .order('base_date').order('stock_code'))
-    rows = []
-    with ThreadPoolExecutor(4) as ex:
-        for part in ex.map(page, [codes[i:i + 200] for i in range(0, len(codes), 200)]):
-            rows += part
-    return rows
+    return [r for part in _read_weeks(sb, codes, since, 'stock_code,base_date,market_cap,' + ','.join(BUY_COLS), 'foreign_buy_amt')
+            for r in part]
 
 
 def concept_rank(sb, groups: dict):
@@ -671,25 +695,15 @@ def backfill(start: str, codes: list | None = None) -> dict:
 
 def _load_flow(sb, codes: list, cutoff: str):
     """수급이 있는 행 → ({code: {date: {f,i,p,cap}}}, 거래일 목록)."""
-    def page(chunk):
-        return fetch_all_pages(
-            _thread_client().table('market_data')
-              .select('stock_code,base_date,price,market_cap,volume,'
-                      'foreign_net_buy,institution_net_buy')
-              .in_('stock_code', chunk).gte('base_date', cutoff)
-              .not_.is_('foreign_net_buy', 'null')
-              # (base_date, stock_code) 총순서 — PK 기준이라 페이지 경계에서 행이 안 섞인다
-              .order('base_date').order('stock_code'))
-    chunks = [codes[i:i + 200] for i in range(0, len(codes), 200)]
     by_code, dates = defaultdict(dict), set()
-    with ThreadPoolExecutor(4) as ex:
-        for rows in ex.map(page, chunks):
-            for r in rows:
-                dates.add(r['base_date'])
-                by_code[r['stock_code']][r['base_date']] = {
-                    'f': r['foreign_net_buy'], 'i': r['institution_net_buy'],
-                    'p': r['price'], 'cap': r['market_cap'], 'v': r['volume'],
-                }
+    for rows in _read_weeks(sb, codes, cutoff, 'stock_code,base_date,price,market_cap,volume,'
+                                               'foreign_net_buy,institution_net_buy', 'foreign_net_buy'):
+        for r in rows:
+            dates.add(r['base_date'])
+            by_code[r['stock_code']][r['base_date']] = {
+                'f': r['foreign_net_buy'], 'i': r['institution_net_buy'],
+                'p': r['price'], 'cap': r['market_cap'], 'v': r['volume'],
+            }
     return by_code, sorted(dates)
 
 
