@@ -1331,7 +1331,8 @@ def job_us_flow():
     """매일 07:50 · 09:20 — 미국 종목 '가격의 압력' 오실레이터(S&P500 + 나스닥100 약 518종목) → market_snapshot(kind='us_flow').
 
     야후 일봉 2년과 유통주식수로 계산한다(약 1분 30초). 한국 휴장일에도 돈다. 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다.
-    종목 목록은 7일, 주식수는 30일마다 다시 받는다. 미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다."""
+    종목 목록은 7일, 주식수는 30일마다 다시 받는다. 미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다.
+    이어서 같은 시세로 '미국 종목 순위' 네 표(kind='us_rank')를 낸다 — SPY · 나스닥100 수정 종가 · 업종 ETF만 더 받는다(약 40초)."""
     try:
         logging.info("🫧 [미국압력] collect_us_flow 실행 시작")
         import collect_us_flow
@@ -1339,6 +1340,67 @@ def job_us_flow():
         logging.info(f"=== [미국압력] 완료: {r['date']} {r['n']}종목 ===")
     except Exception as e:
         logging.error(f"❌ [미국압력] 오류: {e}")
+        mark_failed(e)
+        return
+    try:
+        import collect_us_rank
+        k = collect_us_rank.run(px=r['px'], universe=r['universe'])
+        logging.info(f"=== [미국순위] 완료: {k['date']} {k['n']}종목 ===")
+    except Exception as e:
+        logging.error(f"❌ [미국순위] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
+def job_cycle():
+    """매일 08:25 — 경기선행지수(OECD, 매달 중순에 새 달) · 지수 계절성(KIS 지수 월봉) → market_snapshot(kind='cycle'). 약 20초."""
+    try:
+        import collect_cycle
+        r = collect_cycle.run()
+        logging.info(f"=== [경기계절] 완료: 경기선행지수 {r['cli']} · 계절성 {r['season']} ===")
+    except Exception as e:
+        logging.error(f"❌ [경기계절] 오류: {e}")
+        mark_failed(e)
+
+
+@_job(holiday=True)
+def job_accel():
+    """거래일 16:35 — 가속화모멘텀(다섯 지수 상위 30 · 24달 이력) → market_snapshot(kind='accel').
+
+    이달 종가는 15:45 전 종목 마감 수집분, 지난달까지의 월말 종가는 파일(data/accel_px.json.gz)에 두고 달이 바뀐 첫날에만
+    KIS 월봉 약 2,050종목을 다시 받는다(그날만 약 3분, 평소 20초)."""
+    try:
+        import collect_accel
+        r = collect_accel.run()
+        logging.info(f"=== [가속화모멘텀] 완료: {r['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [가속화모멘텀] 오류: {e}")
+        mark_failed(e)
+
+
+@_job(holiday=True)
+def job_warn_notice():
+    """거래일 08:07 · 08:47 — 투자경고 · 투자위험 지정예고(KIS 종목 마스터) → market_snapshot(kind='warn_notice').
+
+    예고 표시는 그날 하루만 켜진다. 마스터는 07:35쯤 그날 것으로 바뀌는데 늦는 날이 있을 수 있어 두 번 받는다."""
+    try:
+        import collect_warn_notice
+        r = collect_warn_notice.run()
+        logging.info(f"=== [지정예고] 완료: {r['date']} 판단 중 {r['n']}종목 ===")
+    except Exception as e:
+        logging.error(f"❌ [지정예고] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
+def job_facility():
+    """매일 20:40 — 신규시설투자 공시 원문을 읽어 표로 → market_snapshot(kind='facility'). 하루 한두 건, DART 원문은 공시마다 한 번만."""
+    try:
+        import collect_facility
+        r = collect_facility.run()
+        logging.info(f"=== [시설투자] 완료: {r['n']}건 · 새로 읽음 {r['read']} · 남음 {r['left']} ===")
+    except Exception as e:
+        logging.error(f"❌ [시설투자] 오류: {e}")
         mark_failed(e)
 
 
@@ -1774,6 +1836,10 @@ _RETRYABLE_JOBS = {
     'job_cta_kr':                   job_cta_kr,
     'job_cta_us':                   job_cta_us,
     'job_us_flow':                  job_us_flow,
+    'job_cycle':                    job_cycle,
+    'job_accel':                    job_accel,
+    'job_warn_notice':              job_warn_notice,
+    'job_facility':                 job_facility,
     'job_schedule':                 job_schedule,
     'job_market_summary':           job_market_summary,
     'job_collect_us_etf':           job_collect_us_etf,

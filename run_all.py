@@ -55,7 +55,7 @@ from jobs_collect import (
     job_collect_new_high, job_collect_us_etf, job_collect_market,
     job_collect_market_closing, job_short_surge, job_collect_investor_trend,
     job_collect_investor_trend_ranked,
-    job_flow_empty, job_sector_theme, job_sector_market, job_finish_day, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow, job_schedule,
+    job_flow_empty, job_sector_theme, job_sector_market, job_finish_day, job_sio, job_us_index, job_us_liquidity, job_tw_revenue, job_jp_tw, job_ai_hw, job_us_etf_rs, job_us_52w, job_kr_etf_rs, job_kr_monthly, job_us_monthly, job_us_inverse, job_cta_kr, job_cta_us, job_us_flow, job_cycle, job_accel, job_warn_notice, job_facility, job_schedule,
     job_sector_summary, job_collect_estimates, job_leading_stocks, job_market_summary,
     job_daily_summary, job_collect_credit_balance, job_collect_wics,
     job_collect_investor_market, job_collect_fear_greed, job_kr_ktb_yields, job_retry_failed, job_collect_active_etf, job_kr_etf_shares, job_portfolio_nav,
@@ -306,6 +306,11 @@ def run_scheduler():
     schedule.every().day.at("08:35").do(_threaded(job_cta_us))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀)
     schedule.every().day.at("07:50").do(_threaded(job_us_flow))  # 미국 종목 '가격의 압력' 오실레이터 — S&P500 + 나스닥100(약 1분 30초), 미국 마감 뒤
     schedule.every().day.at("09:20").do(_threaded(job_us_flow))  # 한 번 더 — 야후 값이 늦게 굳은 날 (같은 기준일은 덮어씀). ⚠ 야후 묶음 받기는 겹치면 섞이니 다른 미국 잡과 시각을 띄운다
+    schedule.every().day.at("08:25").do(_threaded(job_cycle))  # 경기선행지수(OECD) · 지수 계절성(KIS 월봉) — 약 20초
+    _after_close("16:35", _threaded(job_accel))  # 가속화모멘텀 다섯 지수 상위 30 — 전 종목 마감 수집(~15:55) 뒤. 달이 바뀐 첫날만 약 3분
+    for _at in ("08:07", "08:47"):
+        schedule.every().day.at(_at).do(_threaded(job_warn_notice))  # 투자경고 지정예고 — KIS 종목 마스터(07:35쯤 바뀜)
+    schedule.every().day.at("20:40").do(_threaded(job_facility))  # 신규시설투자 공시 원문 → 표 (하루 한두 건)
     schedule.every().day.at("08:40").do(_threaded(job_snapshot_qtr_consensus))  # 분기 컨센 스냅샷 (어닝 서프라이즈용, 장전)
     schedule.every().day.at("19:05").do(_threaded(_after(job_earnings_reconcile, (job_collect_financials, "18:30"))))  # 재무 확정치 기반 어닝 서프라이즈/영업익 폭증 재조정 — 재무수집이 끝난 뒤
     schedule.every().day.at("19:10").do(_threaded(_after(job_earnings_surprise_briefing, (job_earnings_reconcile, "19:05"))))  # 어닝 서프라이즈 리스트 → 메인채널 — 재조정이 끝난 뒤에만

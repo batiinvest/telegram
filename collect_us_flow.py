@@ -289,7 +289,7 @@ def run(dry: bool = False, share_limit: int = SHARE_LIMIT, only=None) -> dict:
     log.info(f"[미국압력] {'dry-run ' if dry else ''}{p['asof']} {p['n']}/{len(uni)}종목 · 위치 25 이하 {sum(x['q'] <= EMPTY for x in it)}"
              f"(돌아섬 {sum(x['rev'] for x in it)}) · 75 이상 {sum(x['q'] >= 75 for x in it)} · 52주 신고가 {sum(x['nh'] for x in it)}"
              f"{' · 뺀 종목 ' + ', '.join(p['skipped'][:10]) if p['skipped'] else ''}")
-    return {'date': p['asof'], 'n': p['n'], 'payload': p}
+    return {'date': p['asof'], 'n': p['n'], 'payload': p, 'px': px, 'universe': uni}     # 시세는 collect_us_rank가 이어받는다
 
 
 if __name__ == '__main__':
@@ -304,4 +304,4 @@ if __name__ == '__main__':
     if a.dump:
         with open(a.dump, 'w', encoding='utf-8') as f:
             json.dump(r['payload'], f, ensure_ascii=False)
-    print({k: v for k, v in r.items() if k != 'payload'})
+    print({k: r[k] for k in ('date', 'n')})
