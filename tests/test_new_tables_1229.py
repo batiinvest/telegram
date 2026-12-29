@@ -148,6 +148,12 @@ def test_facility_joins_corrections_and_drops_offices():
     assert (x['amt'], x['was'], x['first'], x['last'], x['fix']) == (150, 100, '2026-06-01', '2026-09-01', '금액 변경')
 
 
+def test_facility_keeps_the_parent_nearest_to_the_investor():
+    r = F.build({'1': doc(corp='p', name='SK', sub='SK이노베이션(주)'), '2': doc(corp='q', name='SK이노베이션', sub='에스케이온㈜'),
+                 '3': doc(corp='z', name='다른 회사', amt=999)})
+    assert sorted(x['name'] for x in r['items']) == ['SK이노베이션', '다른 회사']
+
+
 def test_facility_first_day_when_only_a_correction_is_known():
     x = F.build({'9': doc(day='2026-12-29', d='2025-08-12', a='2025-08-12', fix='종료일 변경')})['items'][0]
     assert x['first'] == '2025-08-12' and x['last'] == '2026-12-29' and x['was'] is None

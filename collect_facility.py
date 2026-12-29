@@ -4,7 +4,7 @@
   칸: 회사 · 공시날짜(첫 공시 · 최근 공시) · 정정사유 · 투자대상 · 투자목적 · 투자금액 · 자기자본대비 · 투자기간. 사옥 · 항공기 투자는 뺀다.
 [자료] 우리 공시 표(daily_disclosures, 2026-05-12부터)에서 '신규시설투자' 공시를 찾아 DART 원문을 한 번씩 읽는다.
   같은 투자(회사 · 이사회 결의일 · 시작일)의 정정 공시는 한 줄로 모으고 마지막 공시의 내용을 쓴다.
-  지주회사가 대신 낸 자회사 공시는, 자회사가 직접 낸 것과 금액 · 기간이 같으면 뺀다.
+  지주회사가 대신 낸 자회사 공시는 금액 · 기간이 같은 것끼리 하나만 남긴다 — 투자하는 회사에 가장 가까운 것(SK와 SK이노베이션이 낸 SK온 투자 → SK이노베이션).
 [저장] kind 한 줄(base_date = 가장 최근 공시일). payload.docs에 읽은 공시를 모아 두어 다시 받지 않는다.
 
 실행: python3 collect_facility.py [--dry] [--max 60] [--dump 경로]
@@ -47,6 +47,13 @@ def parse(html: str, report_nm: str) -> dict | None:
             'sub': flat(next((v for w in ('자회사', '종속회사') if (v := d.raw(rf'^{w}인$'))), ''))[:60]}
 
 
+def nearest(same: list) -> dict:
+    """금액 · 기간이 같은 공시들 — 투자하는 회사에 가장 가까운 것 하나. 직접 낸 회사가 먼저, 없으면 자회사가 다시 이 목록에 있는 회사(지주회사)는 뒤로."""
+    firm = lambda s: re.sub(r'\(주\)|㈜|주식회사|\s', '', s)
+    names = {firm(x['name']) for x in same}
+    return min(same, key=lambda x: (bool(x['sub']), firm(x['sub']) in names, x['no']))
+
+
 def build(docs: dict) -> dict:
     """읽은 공시 → 투자마다 한 줄(최근 공시가 위) — {'items', 'skipped': 사옥 · 항공기로 뺀 수}."""
     same = {}
@@ -65,8 +72,10 @@ def build(docs: dict) -> dict:
         items.append({**{k: x[k] for k in ('corp', 'code', 'name', 'kind', 'what', 'why', 'amt', 'pct', 'a', 'b', 'sub')}, 'no': no,
                       'first': (first['d'] or first['a'] or first['day']) if first['fix'] else first['day'], 'last': x['day'],
                       'fix': fixes[-1] if fixes else '', 'was': first['amt'] if first['amt'] != x['amt'] else None})
-    own = {(x['amt'], x['a'], x['b']) for x in items if not x['sub']}
-    items = [x for x in items if not (x['sub'] and (x['amt'], x['a'], x['b']) in own)]
+    twins = {}
+    for x in items:
+        twins.setdefault((x['amt'], x['a'], x['b']), []).append(x)
+    items = [nearest(v) for v in twins.values()] if items else []
     return {'items': sorted(items, key=lambda x: (x['last'], x['no']), reverse=True), 'skipped': skipped}
 
 
