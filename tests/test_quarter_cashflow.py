@@ -99,3 +99,27 @@ def test_fix_script_tells_cumulative_rows():
     # 설비투자가 1분기에 몰린 회사: 3분기가 +로 뒤집혀 절댓값 합이 틀리던 것(잉여현금흐름 827행)
     q3 = {'capex': -6 * m - (-4 * m) - (-5 * m), 'operating_cashflow': 15 * m}
     assert q3['capex'] > 0 and {**q3, **fixed(q3, q1, 1)}['capex_total'] == m
+
+
+def _line(sj, name, amount, ytd=''):
+    return {'sj_div': sj, 'account_id': '', 'account_nm': name, 'thstrm_amount': str(amount), 'thstrm_add_amount': str(ytd)}
+
+
+def test_depreciation_comes_from_the_cash_flow_statement():
+    import pandas as pd
+
+    def pick(*rows):
+        return {c: a for c, (a, _) in cf._pick_accounts(
+            pd.DataFrame(rows), lambda r: cf.parse_amount(str(r['thstrm_amount']))).items()}
+    both = _line('IS', '감가상각비와무형자산상각비', 690, 1377)            # LG유플러스 2026 반기 — 당기 칸은 2분기만의 금액
+    dep, amo = _line('CF', '감가상각비', 1130), _line('CF', '무형자산상각비', 247)
+    assert pick(both, dep, amo) == {'depreciation': 1130, 'amortization': 247}
+    assert pick(both) == {'depreciation': 1377}                            # 현금흐름표에 없으면 손익계산서의 누적 칸
+    assert pick(both, amo) == {'depreciation': 1377 - 247, 'amortization': 247}
+    assert pick(_line('IS', '감가상각비', 80), _line('CF', '감가상각비', 0)) == {'depreciation': 0}
+    # 현금흐름표에 일부 몫만 있으면 손익계산서 줄(푸른저축은행 — 유형 489 + 투자부동산 56), 그마저 없으면 그 몫
+    part = _line('CF', '투자부동산감가상각비에 대한 조정', 56)
+    assert pick(_line('CIS', '감가상각비 및 상각비', 335, 674), part, _line('CF', '무형자산상각비에 대한 조정', 129)) == {
+        'depreciation': 545, 'amortization': 129}
+    assert pick(part) == {'depreciation': 56}
+    assert pick(_line('CIS', '감가상각비', 1, 2), _line('CF', '감가상각비(유형자산 및 투자부동산)', 63)) == {'depreciation': 63}

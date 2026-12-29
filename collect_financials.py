@@ -471,6 +471,9 @@ def _rev_rank(acct: str) -> int:
     return _REVENUE_RANK.get(_norm_acct(acct), 999)
 
 
+_DEP_PART = ("사용권자산", "투자부동산")     # 감가상각비 가운데 일부만 담은 줄
+
+
 def _pick_accounts(df, amount_of, cols=None) -> dict:
     """DART 재무제표 행 → {컬럼: (금액, 계정명)}. collect_one(분기·연간 행)과 get_q3_cumulative
     (4분기 변환용 3분기 누적)가 같이 쓴다 — 같은 계정을 골라야 4분기 = 연간 − 3분기 누적이 맞다.
@@ -483,9 +486,14 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         연간값으로 남았다.
       - 영업이익: 이름으로 못 찾으면 손익계산서의 표준 영업이익 줄(_OP_IDS, 0 아닌 첫 값).
       - 순이익: 이름으로 못 찾거나 지배주주 몫 · 계속영업분이면 손익계산서의 표준 순이익 합계 줄(_NI_IDS).
+      - 감가상각비 · 무형자산상각비 등 CASHFLOW_COLS: 현금흐름표 줄(1월부터 누적). 거기 없을 때만 손익계산서 줄의 누적 칸 —
+        손익계산서의 당기 칸은 그 분기 금액이라, 그것을 읽으면 앞 분기를 또 빼서 2·3분기가 0에 가까워진다(LG유플러스, 2026-12-29).
+        현금흐름표에 사용권자산 · 투자부동산 몫(_DEP_PART)만 있고 전체 줄이 없으면 손익계산서 줄을 쓴다(푸른저축은행).
+        ⚠️ 몫 줄과 전체 줄이 함께 있으면 지금은 먼저 나온 줄 — 117곳(동원산업 · 오리온 …)이 몫만 저장돼 있다. 전체 줄로
+        바꾸려면 저장된 지난 분기도 함께 다시 받아야 한다(코드만 바꾸면 다음 분기에서 앞 분기 몫만 빠진다).
       - 나머지: 첫 값(0이면 뒤의 실제값).
     amount_of(r) → 금액 또는 None. cols를 주면 그 컬럼만."""
-    picked, by_id, op_by_id, ni_by_id, ins = {}, [], [], [], {}
+    picked, by_id, op_by_id, ni_by_id, ins, pl_cf, dep_whole = {}, [], [], [], {}, {}, False
     for _, r in df.iterrows():
         acct = str(r.get("account_nm", "")).strip()
         col  = resolve_account(acct)
@@ -510,6 +518,13 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
             ni_by_id.append((amt, acct))
         if not col or (cols is not None and col not in cols):
             continue
+        if col in CASHFLOW_COLS and r.get("sj_div") not in ("CF", None):
+            if is_pl and amt:
+                ytd = parse_amount(str(r.get("thstrm_add_amount", "")))
+                pl_cf.setdefault(col, (amt if ytd is None else ytd, acct))
+            continue
+        if col == "depreciation" and ("유형자산" in acct or not any(w in acct for w in _DEP_PART)):
+            dep_whole = True
         if col not in picked:
             # 첫 등장: 0이라도 일단 저장 (DART에서 실제 0 보고한 경우)
             picked[col] = (amt, acct)
@@ -519,6 +534,11 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
                 picked[col] = (amt, acct)
         elif picked[col][0] == 0 and amt != 0:
             # 기존에 0이 저장됐는데 뒤에 실제값(비-0)이 나오면 교체
+            picked[col] = (amt, acct)
+    for col, (amt, acct) in sorted(pl_cf.items()):          # 무형(amortization) 먼저 — 합친 줄에서 뺄 수 있게
+        if col not in picked or (col == "depreciation" and not dep_whole):
+            if col == "depreciation" and "amortization" in picked and re.search(r"무형|감가상각비(및|와)상각", _norm_acct(acct)):
+                amt -= abs(picked["amortization"][0])      # '감가상각비와무형자산상각비' — 무형 몫을 두 번 세지 않게
             picked[col] = (amt, acct)
     if len(ins) == 2 and (cols is None or 'revenue' in cols) and (
             'revenue' not in picked or not picked['revenue'][0] or _rev_rank(picked['revenue'][1]) == 999):   # '영업수익 0' 줄만 남긴 보고서(한화생명 2023)
