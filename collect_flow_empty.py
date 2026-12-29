@@ -28,7 +28,7 @@
    사모·투신·연금·외국인의 '시가총액 대비 매수 순위'와 '매수대금 순위'이고, 컨셉 기준은
    "외국인 금액대비, 기관 시총대비, 기관 금액대비", 원칙은 "이때 매수만 본다".
    - 매수대금: KIS FHPTJ04160001의 *_shnu_tr_pbmn(백만원) — 사모 pe_fund·투신 ivtr·
-     연기금 fund·외국인 frgn. 기관계 순매수 = 증권+보험+투신+사모+은행+종금+연기금으로
+     연기금 fund. 외국인은 등록 외국인만(frgn_reg_bidp_pbmn). 기관계 순매수 = 증권+보험+투신+사모+은행+종금+연기금으로
      필드 의미를 확인했다(삼성전자 09-23 합 382,752 vs 기관계 382,751).
    - 이 API는 '오늘 이전' 날짜만 받는다(당일은 00:00~15:40만). 18:50 작업에선 전일까지라
      컨셉은 하루 늦게 반영된다 — 20거래일 합산 지표라 영향이 작다.
@@ -97,7 +97,8 @@ BUY_COLS = {
     'pef_buy_amt':     'pe_fund_shnu_tr_pbmn',   # 사모
     'trust_buy_amt':   'ivtr_shnu_tr_pbmn',      # 투신
     'pension_buy_amt': 'fund_shnu_tr_pbmn',      # 연기금
-    'foreign_buy_amt': 'frgn_shnu_tr_pbmn',      # 외국인
+    'foreign_buy_amt': 'frgn_reg_bidp_pbmn',     # 외국인 = 투자등록 외국인. 원본이 쓰는 KRX '외국인'과 같은 범위다(기타외국인은 뺀다 —
+                                                 # frgn_shnu_tr_pbmn은 등록 + 미등록 합이라 쓰지 말 것, 12-29에 바꿈)
 }
 # 원본 컨셉 기준 7개 — 기관(사모·투신·연금)은 시총대비·금액 둘 다, 외국인은 금액만
 CONCEPT_MEASURES = (

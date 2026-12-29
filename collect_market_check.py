@@ -192,12 +192,15 @@ def semi(prices) -> dict:
 
 
 # ── 바닥 확인 ─────────────────────────────────────────────────────────────
-def floor_check(stocks, vix, spread) -> dict:
-    """stocks: 나스닥100 ∪ S&P100 종가(최근 60일치) — 하루라도 빠진 종목은 뺀다."""
+def floor_check(stocks, vix, spread, spx=None) -> dict:
+    """stocks: 나스닥100 ∪ S&P100 종가(최근 60일치) — 하루라도 빠진 종목은 뺀다.
+
+    선행 PER은 원본처럼 화면에서 손으로 넣는다. 판정(20 이상 · 17 미만)도 화면이 한다."""
     d = stocks.dropna(axis=1, how='any')
     z = ((d.pct_change() > 0).sum(axis=1) / d.shape[1]).rolling(10).mean()
-    now, low = float(z.iloc[-1]), float(z.iloc[-10:-1].min())
+    now, low, line = float(z.iloc[-1]), float(z.iloc[-10:-1].min()), z.dropna()
     return {'n': int(d.shape[1]), 'z': _r(now, 3), 'low': _r(low, 3), 'zbt': bool(now > .615 and low < .4),
+            'spx': None if spx is None else _r(spx), 'd': [x.strftime('%Y-%m-%d') for x in line.index], 's': [_r(float(v), 3) for v in line],
             'vix': _r(vix), 'vix_ok': bool(vix < 20), 'hy': _r(spread[1]), 'hy_d': spread[0], 'hy_ok': bool(spread[1] < 3.5)}
 
 
@@ -258,7 +261,8 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None)
         c = px['Close']
         pool = [u[0] for u in universe if ('N' in u[4] or u[0] in sp) and u[0] in c]
         hy = fetch_fred('BAMLH0A0HYM2').dropna()
-        return floor_check(c[pool].loc[c.index[-1] - timedelta(days=60):], float(us['^VIX'].dropna().iloc[-1]), (hy.index[-1].strftime('%Y-%m-%d'), float(hy.iloc[-1])))
+        return floor_check(c[pool].loc[c.index[-1] - timedelta(days=60):], float(us['^VIX'].dropna().iloc[-1]), (hy.index[-1].strftime('%Y-%m-%d'), float(hy.iloc[-1])),
+                           float(us['^GSPC'].dropna().iloc[-1]))
     part('floor', _floor)
 
     if len(bad) == 5:

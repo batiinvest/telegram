@@ -115,7 +115,7 @@ CO = {'code': '0012G0', 'name': '다비오', 'market': 'KOSDAQ'}
 def test_build_rows_only_missing_days():
     chart = [_bar('20261224', 80, -20), _bar('20261223', 100, 25), _bar('20261222', 75, -5), _bar('20261221', 80, 0, vol=0, tv=0), {}]
     flows = {'2026-12-23': {'frgn_ntby_qty': '-7', 'orgn_ntby_qty': '3', 'pe_fund_shnu_tr_pbmn': '11',
-                            'ivtr_shnu_tr_pbmn': '', 'fund_shnu_tr_pbmn': '0', 'frgn_shnu_tr_pbmn': '9'}}
+                            'ivtr_shnu_tr_pbmn': '', 'fund_shnu_tr_pbmn': '0', 'frgn_reg_bidp_pbmn': '9', 'frgn_shnu_tr_pbmn': '10'}}
     rows = fn.build_rows(CO, chart, flows, {'2026-12-22'}, 10, '2026-12-23')
     assert [r['base_date'] for r in rows] == ['2026-12-23']        # 있는 날 · 오늘 · 거래 없는 날은 넣지 않는다
     r = rows[0]

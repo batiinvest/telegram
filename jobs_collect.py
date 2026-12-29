@@ -1788,6 +1788,12 @@ def job_collect_wics():
     except Exception as e:
         logging.error(f"❌ [업종] 오류: {e}")
         mark_failed(e)
+    try:                                       # KRX 업종 이름(일별 수급 표) — WICS와 따로 받는다. 한쪽이 실패해도 다른 쪽은 한다
+        import collect_krx_industry
+        collect_krx_industry.run()
+    except Exception as e:
+        logging.error(f"❌ [KRX업종] 오류: {e}")
+        mark_failed(e)
 
 
 @_job(holiday=True)

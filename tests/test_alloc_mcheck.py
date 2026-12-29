@@ -159,6 +159,8 @@ def test_floor_needs_a_jump_from_below():
     r = M.floor_check(c, 15, ('2026-11-27', 3.4))
     assert r['n'] == 20 and r['z'] > .615 and r['vix_ok'] and r['hy_ok']
     assert r['zbt'] is (r['low'] < .4)
+    assert len(r['d']) == len(r['s']) == 32 and r['s'][-1] == r['z'] and min(r['s'][-10:-1]) == r['low']      # 그림 = 열흘이 찬 날부터(41일 − 9)
+    assert r['spx'] is None and M.floor_check(c, 15, ('2026-11-27', 3.4), 6800.126)['spx'] == 6800.13
     c.iloc[5, 0] = np.nan
     assert M.floor_check(c, 21, ('2026-11-27', 3.6))['n'] == 19
 
