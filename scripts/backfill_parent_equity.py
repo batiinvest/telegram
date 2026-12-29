@@ -33,6 +33,7 @@ import pandas as pd
 import requests
 
 import collect_financials as CF
+import fiscal_year
 from collect_utils import safe_execute
 from db_client import get_supabase_client
 from db_utils import fetch_all_pages
@@ -87,7 +88,7 @@ def session():
 
 def one(r):
     p = dict(crtfc_key=CF.DART_API_KEY, corp_code=r["corp_code"], bsns_year=r["bsns_year"],
-             reprt_code=CF.QUARTER_REPORT[r["quarter"]][0], fs_div=r["fs_div"])
+             reprt_code=fiscal_year.report_code(r["corp_code"], r["bsns_year"], r["quarter"]), fs_div=r["fs_div"])
     for i in range(3):
         try:
             j = session().get(URL, params=p, timeout=20).json()

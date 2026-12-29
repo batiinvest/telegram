@@ -26,6 +26,7 @@ from typing import Optional
 from collect_utils import batch_upsert, is_reit
 from format_utils import get_prev_quarter
 from fin_rules import is_annual_q4
+import fiscal_year
 
 try:
     from db_client import get_supabase_client as _get_sb
@@ -449,6 +450,11 @@ _OP_IDS = ('dart_OperatingIncomeLoss', 'ifrs-full_ProfitLossFromOperatingActivit
            'ifrs_ProfitLossFromOperatingActivities')
 
 
+# 보험사 매출 = 보험영업수익 + 투자영업수익(회사에 따라 '보험서비스수익'·'투자서비스수익'). 손익계산서에 합계 줄이 없어
+# 2023년부터 빈칸이었다. 원본(DataGuide 매출액)과 12개 사 2023~2026년 값이 같음을 확인(2026-12-29).
+_INS_REV_IDS = ('dart_OperatingIncomeInsurance', 'ifrs-full_InvestmentIncome')
+
+
 def _rev_rank(acct: str) -> int:
     return _REVENUE_RANK.get(_norm_acct(acct), 999)
 
@@ -460,16 +466,21 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         (account_id ifrs-full_Revenue, 금액 큰 것)을 쓴다 — 회사가 '합계'·'수익 합계'·'총 수익'·
         '매출액 및 기타영업수익'·'고객과의 계약에서 생기는 수익' 등으로 이름 붙인 경우.
         다른 컬럼으로 해석되는 이름(예: 현대차증권 '영업이익'에 단 매출 태그)은 쓰지 않는다.
+        보험사는 합계 줄이 없으면 보험영업수익 + 투자영업수익(_INS_REV_IDS).
         2026-10-12: 이 둘로 매출 빈칸 38행(하이트진로홀딩스 2025 3분기 등) — 3분기가 비면 4분기 매출이
         연간값으로 남았다.
       - 영업이익: 이름으로 못 찾으면 손익계산서의 표준 영업이익 줄(_OP_IDS, 0 아닌 첫 값).
       - 나머지: 첫 값(0이면 뒤의 실제값).
     amount_of(r) → 금액 또는 None. cols를 주면 그 컬럼만."""
-    picked, by_id, op_by_id = {}, [], []
+    picked, by_id, op_by_id, ins = {}, [], [], {}
     for _, r in df.iterrows():
         acct = str(r.get("account_nm", "")).strip()
         col  = resolve_account(acct)
         is_pl = r.get("sj_div") in ("IS", "CIS")
+        if is_pl and r.get("account_id") in _INS_REV_IDS and r.get("account_id") not in ins:
+            amt = amount_of(r)
+            if amt is not None:
+                ins[r.get("account_id")] = amt
         rev_id = col in (None, 'revenue') and r.get("account_id") in _REVENUE_IDS and is_pl
         op_id = col in (None, 'operating_profit') and r.get("account_id") in _OP_IDS and is_pl
         if not col and not rev_id and not op_id:
@@ -493,6 +504,9 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         elif picked[col][0] == 0 and amt != 0:
             # 기존에 0이 저장됐는데 뒤에 실제값(비-0)이 나오면 교체
             picked[col] = (amt, acct)
+    if len(ins) == 2 and (cols is None or 'revenue' in cols) and (
+            'revenue' not in picked or _rev_rank(picked['revenue'][1]) == 999):
+        picked['revenue'] = (sum(ins.values()), '보험영업수익+투자영업수익')
     if 'revenue' not in picked and by_id and (cols is None or 'revenue' in cols):
         picked['revenue'] = max(by_id, key=lambda t: abs(t[0]))
         log.debug(f"[매출 표준계정] {picked['revenue'][1]}")
@@ -735,12 +749,16 @@ def _df_currency(df) -> str:
         return "KRW"
 
 
-def _to_krw(row: dict, ccy: str, year: str, quarter: str, cumulative: bool = False, label: str = None) -> bool:
+def _to_krw(row: dict, ccy: str, year: str, quarter: str, cumulative: bool = False, label: str = None,
+            period=None) -> bool:
     """row의 금액 컬럼을 ccy → 원화로 바꾼다(제자리). 환율을 못 구하면 False — 호출부는 저장하지 않는다.
     DART 금액이 덮는 기간: 손익 = 분기 단독(4분기 = 사업보고서 연간), 현금흐름 = 연초부터 누적, 재무상태표 = 기말.
-    cumulative=True(3분기 누적 조회)면 손익도 연초부터 누적."""
+    cumulative=True(3분기 누적 조회)면 손익도 연초부터 누적.
+    period(fiscal_year.Period)를 주면 그 회사 사업연도의 기간으로 환산한다."""
     import fx_history
-    q_start, y_start, end = fx_history.quarter_bounds(year, quarter)
+    q_start, y_start, end = ((period.q_start, period.start, period.end) if period
+                             else fx_history.quarter_bounds(year, quarter))
+    annual = period.annual if period else quarter == "Q4"
     try:
         r_q   = fx_history.avg_rate(ccy, q_start, end)
         r_ytd = fx_history.avg_rate(ccy, y_start, end)
@@ -753,7 +771,7 @@ def _to_krw(row: dict, ccy: str, year: str, quarter: str, cumulative: bool = Fal
             continue
         if col in _FX_BS_COLS:
             rate = r_end
-        elif col in CASHFLOW_COLS or (col in _FX_FLOW_COLS and (cumulative or quarter == "Q4")):
+        elif col in CASHFLOW_COLS or (col in _FX_FLOW_COLS and (cumulative or annual)):
             rate = r_ytd
         elif col in _FX_FLOW_COLS:
             rate = r_q
@@ -832,10 +850,12 @@ def _disc_ops(df, amount_of) -> bool:
     return False
 
 
-def _restated_9m(dart, corp_code: str, year: str, fs_div: str) -> Optional[dict]:
-    """다음 해 3분기보고서의 전기 누적 = 재작성된 그해 9개월 누적(기준 칸만). 보고서가 아직 없거나 값이 없으면 None."""
+def _restated_9m(dart, corp_code: str, year: str, fs_div: str, period=None) -> Optional[dict]:
+    """다음 해 3분기보고서의 전기 누적 = 재작성된 그해 9개월 누적(기준 칸만). 보고서가 아직 없거나 값이 없으면 None.
+    period = 결산월이 12월이 아닌 회사의 그 분기(fiscal_year.Period)."""
     try:
-        df = dart.finstate_all(corp_code, bsns_year=str(int(year) + 1), reprt_code="11014", fs_div=fs_div)
+        df = dart.finstate_all(corp_code, bsns_year=str(int(year) + 1), reprt_code=period.rc if period else "11014",
+                               fs_div=fs_div)
     except Exception:
         return None
     if df is None or df.empty or "frmtrm_add_amount" not in df.columns:
@@ -845,7 +865,7 @@ def _restated_9m(dart, corp_code: str, year: str, fs_div: str) -> Optional[dict]
     if res.get("revenue") is None:
         return None
     ccy = _df_currency(df)
-    if ccy != "KRW" and not _to_krw(res, ccy, year, "Q3", cumulative=True, label=corp_code):
+    if ccy != "KRW" and not _to_krw(res, ccy, year, "Q3", cumulative=True, label=corp_code, period=period):
         return None
     return res
 
@@ -861,6 +881,31 @@ def _abs_expenses(d: dict) -> None:
         v = d.get(c)
         if v is not None and v < 0:
             d[c] = -v
+
+
+def _stored_income_sum(corp_code: str, fs_div: str, quarters: list, cols: list) -> Optional[dict]:
+    """저장된 분기 단독 손익의 합(값이 모두 있는 칸만). quarters = [('2026', 'Q1'), …] — 하나라도 없으면 None."""
+    acc = {c: 0 for c in cols}
+    for y, q in quarters:
+        r = _get_sb().table("financials").select("is_cumulative,quarter," + ",".join(cols)).eq("corp_code", corp_code) \
+            .eq("bsns_year", y).eq("quarter", q).eq("fs_div", fs_div).limit(1).execute().data
+        if not r or is_annual_q4(r[0]):
+            return None
+        acc = {c: v + r[0][c] for c, v in acc.items() if r[0].get(c) is not None}
+    return acc
+
+
+def _ytd_in_quarter(df) -> bool:
+    """분기 칸(thstrm_amount)에 연초부터 누적을 적은 반기·3분기 보고서인지 — 손익 금액이 모두 누적 칸과 같다.
+    2026-12-29: 흥국화재 2026 반기, DL 2024 반기·3분기 등 — 그대로 두면 분기 매출이 두세 배로 보인다."""
+    try:
+        inc = df[df["sj_div"].isin(["IS", "CIS"])]
+        pairs = [(parse_amount(str(r.get("thstrm_amount", ""))), parse_amount(str(r.get("thstrm_add_amount", ""))))
+                 for _, r in inc.iterrows()]
+    except Exception:
+        return False
+    pairs = [(a, b) for a, b in pairs if a and b]
+    return len(pairs) >= 5 and all(a == b for a, b in pairs)
 
 
 def _q13_income_sum(corp_code: str, year, fs_div: str, cols: list) -> dict:
@@ -951,6 +996,78 @@ def get_q3_cumulative(dart, corp_code: str, year: str, fs_div: str = "CFS") -> O
     except Exception as e:
         log.warning(f"[Q3누적조회실패] {corp_code} {year}: {e}")
         return None
+
+
+# 직전 분기보고서에 이 계정이 없으면 분기 단독을 알 수 없는 칸(연구개발비처럼 연간에만 적는 계정은 그대로 둔다)
+_FY_MUST = ("revenue", "gross_profit", "cogs", "sga", "operating_profit", "net_income", "pretax_income")
+
+
+def _fiscal_cumulative(dart, row: dict, p) -> Optional[dict]:
+    """결산월이 12월이 아닌 회사: 같은 사업연도의 직전 분기보고서에서 연초부터 누적 {col: 금액}. 못 구하면 None.
+    p = 이번 분기의 fiscal_year.Period. 값이 None인 칸 = 연간과 기준이 달라(중단영업 재분류) 뺄 수 없음."""
+    corp_code, fs_div, (py, pq) = row["corp_code"], row["fs_div"], p.prev
+    pp = fiscal_year.period(corp_code, py, pq)
+    if pp is None or not pp.reachable:
+        return None
+    try:
+        df = dart.finstate_all(corp_code, bsns_year=py, reprt_code=pp.rc, fs_div=fs_div)
+    except Exception as e:
+        log.warning(f"[직전누적 조회실패] {row.get('corp_name')} {py} {pq}: {e}")
+        return None
+    if df is None or df.empty:
+        return None
+
+    def _cum(r):
+        amt = parse_amount(str(r.get("thstrm_add_amount", "")))
+        return amt if amt is not None else parse_amount(str(r.get("thstrm_amount", "")))
+    res = {c: a for c, (a, _) in _pick_accounts(df, _cum, FLOW_COLS).items()}
+    _abs_expenses(res)
+    ccy = _df_currency(df)
+    if ccy != "KRW":
+        if not _to_krw(res, ccy, py, pq, cumulative=True, label=row.get("corp_name"), period=pp):
+            return None
+    else:
+        ta = _pick_accounts(df[df["sj_div"] == "BS"], lambda r: parse_amount(str(r.get("thstrm_amount", ""))),
+                            {"total_assets"}).get("total_assets", (None,))[0]
+        div = _unit_divisor(corp_code, fs_div, py, pq, ta)
+        if div > 1:
+            _apply_divisor(res, div)
+    ann = _Q4_ANNUAL.pop((corp_code, str(row["bsns_year"]), fs_div), None)
+    if p.annual and ann:
+        a, b = ann.get("revenue"), res.get("revenue")
+        neg = a is not None and b is not None and a < b
+        disc = bool(ann.get("disc")) and (neg or not _disc_ops(df, _cum))
+        if disc or neg:
+            rs = _restated_9m(dart, corp_code, py, fs_div, period=pp)
+            if rs and not (a is not None and a < rs["revenue"]):
+                res.update({c: rs.get(c) for c in _BASIS_COLS})
+            elif disc:
+                res.update(dict.fromkeys(_BASIS_COLS))
+    return res
+
+
+def to_single_fiscal(dart, row: dict, p) -> dict:
+    """결산월이 12월이 아닌 회사의 행 → 분기 단독. 현금흐름은 늘, 손익은 사업보고서만 연초부터 누적이라 직전 분기 누적을
+    뺀다. 뺄 값을 못 구한 칸은 비운다 — is_cumulative의 뜻('4분기 행 = 연간값')이 달력 이름에는 맞지 않으므로 늘 False."""
+    out = dict(row)
+    out["is_cumulative"] = False
+    if p.prev is None:
+        return out
+    prev = _fiscal_cumulative(dart, row, p)
+    for c in CASHFLOW_COLS + (INCOME_COLS if p.annual else []):
+        cur = row.get(c)
+        if cur is None:
+            continue
+        if prev is None or (c in prev and prev[c] is None) or (c not in prev and c in _FY_MUST):
+            out[c] = None
+        elif c in prev:
+            out[c] = cur - prev[c]
+    if p.annual:
+        out.update(_flow_ratios(out))
+    for c in DERIVED_CF_COLS:
+        out.pop(c, None)
+    out.update(calc_cashflow_derived(out))
+    return out
 
 
 def cumulative_prev_cf(sb, code, year, quarter, fs_div, cache_priors=None):
@@ -1290,10 +1407,139 @@ def calculate_growth_rates(cache: dict, row: dict) -> dict:
     return growth
 
 
+def _single_from_ytd(row: dict, period):
+    """분기 칸에 누적을 적은 보고서(_ytd_in_quarter) → 저장된 앞 분기 단독 합을 빼서 분기 단독으로(제자리).
+    앞 분기가 저장돼 있지 않으면 그대로 둔다 — 그 분기에 새로 생긴 회사(분할 신설)는 누적과 분기가 원래 같다."""
+    y, q = str(row["bsns_year"]), row["quarter"]
+    back = []
+    for _ in range((period.n if period else int(q[-1])) - 1):
+        y, q = get_prev_quarter(y, q)
+        back.append((y, q))
+    prev = _stored_income_sum(row["corp_code"], row["fs_div"], back, INCOME_COLS)
+    log.warning(f"[분기 칸=누적] {row.get('corp_name')} {row['bsns_year']} {row['quarter']}: "
+                + (f"앞 분기 {len(back)}개를 빼서 분기 단독으로" if prev is not None else "앞 분기가 없어 그대로 둠(새로 생긴 회사로 봄)"))
+    if prev is None:
+        return
+    for c in INCOME_COLS:
+        if row.get(c) is not None:
+            row[c] = row[c] - prev[c] if c in prev else None
+
+
+# ── 전년 같은 분기 (2026-12-29) ──
+# 새로 상장한 회사는 상장 전 분기의 보고서가 DART에 없어 전년 대비를 낼 수 없었다(원본에는 값이 있음).
+# 첫 분기보고서들의 비교 칸(전기 같은 분기, frmtrm_q_amount)에 그 값이 있다 → 손익만 담은 행으로 저장한다.
+# 사업보고서의 전기는 연간이라 쓰지 않는다. report_type으로 구분하고, 재무상태표·현금흐름 칸은 비어 있다.
+PRIOR_TYPE = "전년비교"
+_PRIOR = {}   # (corp_code, 연도, 분기) → 저장할 전년 행. collect_one이 넣고 fill_prior_year가 꺼낸다
+
+
+def _stash_prior_year(df, row: dict, ccy: str):
+    if "frmtrm_q_amount" not in getattr(df, "columns", ()) or _ytd_in_quarter(df):
+        return
+    got = {c: a for c, (a, _) in _pick_accounts(
+        df[df["sj_div"].isin(["IS", "CIS"])], lambda r: parse_amount(str(r.get("frmtrm_q_amount", ""))),
+        set(INCOME_COLS)).items()}
+    if got.get("revenue") is None and got.get("operating_profit") is None:
+        return
+    _abs_expenses(got)
+    y, q = str(int(row["bsns_year"]) - 1), row["quarter"]
+    shape = lambda p: p and (p.n, p.annual, p.start.month)
+    if shape(fiscal_year.period(row["corp_code"], row["bsns_year"], q)) != shape(fiscal_year.period(row["corp_code"], y, q)):
+        return          # 그사이 결산월을 바꿨으면 비교 칸이 다른 석 달이다(체시스 2024 반기 — 전기는 2023.07~12)
+    if ccy != "KRW" and not _to_krw(got, ccy, y, q, period=fiscal_year.period(row["corp_code"], y, q)):
+        return
+    _PRIOR[(row["corp_code"], str(row["bsns_year"]), q)] = {
+        **{k: row[k] for k in ("corp_code", "stock_code", "corp_name", "quarter", "fs_div", "currency")},
+        "bsns_year": y, "report_type": PRIOR_TYPE, "is_cumulative": False, **got, **_flow_ratios(got)}
+
+
+def fill_prior_year(sb, dart, rows: list) -> int:
+    """방금 모은 행(rows) 가운데 전년 같은 분기가 어디에도 없는 회사 → 비교 칸으로 전년 행을 저장. 반환: 넣은 행 수.
+    DART에 그 분기 보고서가 따로 있으면(우리가 아직 안 받은 것) 넣지 않는다 — 재무백필이 온전한 행으로 채운다."""
+    from db_utils import fetch_all_pages
+    cand = {}
+    for r in rows:
+        prior = _PRIOR.pop((r["corp_code"], str(r["bsns_year"]), r["quarter"]), None)
+        if prior:
+            cand.setdefault((prior["bsns_year"], prior["quarter"]), []).append(prior)
+    add = []
+    for (y, q), ps in cand.items():
+        have = set()
+        codes = sorted({p["corp_code"] for p in ps})
+        for i in range(0, len(codes), 100):
+            have |= {r["corp_code"] for r in fetch_all_pages(
+                sb.table("financials").select("corp_code").in_("corp_code", codes[i:i + 100])
+                  .eq("bsns_year", y).eq("quarter", q).order("id"))}
+        for p in ps:
+            if p["corp_code"] not in have and not _dart_has(dart, p["corp_code"], y, q):
+                add.append(p)
+    if add:
+        batch_upsert(sb, "financials", add, "corp_code,bsns_year,quarter,fs_div", chunk=50, progress_label="전년 비교 행")
+        log.info(f"[전년 비교 행] {len(add)}개: " + ", ".join(f"{p['corp_name']} {p['bsns_year']}{p['quarter']}" for p in add[:20]))
+    return len(add)
+
+
+def _dart_has(dart, corp_code: str, year: str, quarter: str) -> bool:
+    """그 분기의 재무제표가 DART에 있는지. 확인하지 못하면 있다고 본다(덜 채우는 쪽)."""
+    p = fiscal_year.period(corp_code, year, quarter)
+    if p and not p.reachable:
+        return False
+    rc = fiscal_year.report_code(corp_code, year, quarter)
+    for fs in ("CFS", "OFS"):
+        try:
+            df = dart.finstate_all(corp_code, bsns_year=year, reprt_code=rc, fs_div=fs)
+        except Exception:
+            return True
+        if df is not None and not df.empty:
+            return True
+    return False
+
+
+def separate_annual(dart, row: dict, period=None) -> Optional[dict]:
+    """연결 사업보고서만 있고 그해 앞 분기 연결이 없어 마지막 분기를 떼어 내지 못한 행(row) → 별도 사업보고서에서 별도
+    누적을 뺀 마지막 분기 행. 못 만들면 None. 자회사가 그해에 처음 생긴 회사(앞 분기는 별도만 있음) — 원본도 이 분기는
+    별도 값이다(2026-12-29)."""
+    y, q = str(row["bsns_year"]), row["quarter"]
+    ofs = collect_one(dart, row["corp_code"], row["stock_code"], row["corp_name"], y, q, fs_order=("OFS",))
+    if not ofs:
+        return None
+    if period:
+        out = to_single_fiscal(dart, ofs, period)
+        return out if out.get("revenue") is not None or out.get("operating_profit") is not None else None
+    prev = get_q3_cumulative(dart, row["corp_code"], y, "OFS")
+    if not prev:
+        return None
+    out = convert_to_pure_quarter(ofs, prev)
+    return None if out.get("is_cumulative") else out
+
+
+def with_separate_annual(dart, row: dict, period=None) -> list:
+    """분기 단독으로 바꾼 행(row) → 저장할 행들(마지막이 그 분기의 대표 행). 마지막 분기를 떼어 내지 못한 연결 사업보고서면
+    별도로 만든 행을 더한다: 12월 결산은 연결 연간 행(재무상태표가 쓰인다)과 함께, 그 밖의 결산은 연결 행의 손익이 비어 있으므로
+    별도 행만(앞 분기들과 같은 기준)."""
+    stuck = row["fs_div"] == "CFS" and (
+        period.annual and row.get("revenue") is None and row.get("operating_profit") is None if period else is_annual_q4(row))
+    single = separate_annual(dart, row, period) if stuck else None
+    if not single:
+        return [row]
+    log.info(f"[별도 마지막 분기] {row['corp_name']} {row['bsns_year']} {row['quarter']}: 앞 분기 연결이 없어 별도로")
+    return [single] if period else [single, row]
+
+
 def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
-                year: str, quarter: str) -> Optional[dict]:
-    """단일 종목 재무제표 수집"""
-    report_code, report_type = QUARTER_REPORT.get(quarter, ("11011", "사업보고서"))
+                year: str, quarter: str, fs_order=("CFS", "OFS")) -> Optional[dict]:
+    """단일 종목 재무제표 수집. (year, quarter)는 달력 분기 — 결산월이 12월이 아닌 회사는 그 기간의 보고서를 찾아 읽고,
+    부르는 쪽은 convert_to_pure_quarter 대신 to_single_fiscal로 분기 단독을 만든다."""
+    period = fiscal_year.period(corp_code, year, quarter)
+    if period:
+        if not period.reachable:
+            log.debug(f"[SKIP] {corp_name} {year} {quarter}: 같은 해에 같은 종류 보고서가 또 있어 DART가 주지 않음")
+            return None
+        report_code, report_type = period.rc, fiscal_year.REPORT_TYPE[period.rc]
+        annual = period.annual
+    else:
+        report_code, report_type = QUARTER_REPORT.get(quarter, ("11011", "사업보고서"))
+        annual = report_code == "11011"
 
     # 종목코드 없는 대상(비상장 법인 — DART에 stock_code 없음)은 저장하지 않는다.
     # 모든 화면이 stock_code로 묶어 쓰므로 ''로 저장하면 아무도 못 읽는 고아 행이 된다.
@@ -1304,7 +1550,7 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
 
     try:
         # 연결재무제표 우선, 없으면 별도재무제표
-        for fs_div in ["CFS", "OFS"]:
+        for fs_div in fs_order:
             try:
                 df = dart.finstate_all(
                     corp_code,
@@ -1351,12 +1597,15 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
         # 외화 공시 → 원화 (금액 단위는 늘 원 — currency 칸은 KRW 그대로). 환율을 못 구하면 저장하지 않는다
         # (원화·외화가 섞인 행이 남으면 성장률·4분기 변환이 다 틀어진다 — 다음 수집·백필에서 다시 시도).
         ccy = _df_currency(df)
-        if ccy != "KRW" and not _to_krw(row, ccy, year, quarter):
+        if ccy != "KRW" and not _to_krw(row, ccy, year, quarter, period=period):
             return None
 
         # DART 금액 단위 오류(1,000배·100만 배) — 원화 보고서만, 저장된 이웃 분기 자산총계와 견줘 판정
+        div = 1
         if ccy == "KRW":
             div = _unit_divisor(corp_code, fs_div, year, quarter, row.get("total_assets"))
+            if div == 1 and not annual and (period.n if period else int(quarter[-1])) > 1 and _ytd_in_quarter(df):
+                _single_from_ytd(row, period)
             if div > 1:
                 log.warning(f"[단위오류] {corp_name} {year} {quarter} {fs_div}: DART 금액이 이웃 분기의 {div:,}배 → ÷{div:,}")
                 _apply_divisor(row, div)
@@ -1369,7 +1618,9 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
 
         row.update(calc_ratios(row))
 
-        if quarter == "Q4":
+        if not annual and div == 1:           # 단위가 틀린 보고서는 비교 칸의 단위도 믿지 않는다
+            _stash_prior_year(df, row, ccy)
+        if annual:
             _Q4_ANNUAL[(corp_code, str(year), fs_div)] = {
                 "disc": _disc_ops(df, lambda r: parse_amount(str(r.get("thstrm_amount", "")))),
                 "revenue": row.get("revenue")}
@@ -1429,6 +1680,8 @@ def run_by_corp_codes(corp_codes: list, year: str, quarter: str, max_workers: in
         return 0, 0
 
 
+    _learn_new_companies(sb, dart, targets)
+
     ok, fail = 0, 0
     collected = []
     # 공시는 목록에 떴는데 DART 재무 API(fnlttSinglAcntAll)엔 아직 없는 회사(013) — 저장 안 됐으니 '성공'으로 세지 않는다.
@@ -1447,7 +1700,10 @@ def run_by_corp_codes(corp_codes: list, year: str, quarter: str, max_workers: in
                     nodata.append(corp_name)
                 else:
                     # ── Q4 누적→단독 변환 ──────────────────────────
-                    if quarter == "Q4":
+                    period = fiscal_year.period(corp_code, year, quarter)
+                    if period:
+                        row = to_single_fiscal(dart, row, period)   # 결산월이 12월이 아닌 회사
+                    elif quarter == "Q4":
                         fs_div_row = row.get("fs_div", "CFS")
                         prev_row = get_q3_cumulative(dart, corp_code, year, fs_div_row)
                         if prev_row:
@@ -1476,7 +1732,7 @@ def run_by_corp_codes(corp_codes: list, year: str, quarter: str, max_workers: in
                         fs_div_row = row.get("fs_div", "CFS")
                         prev_row = cumulative_prev_cf(sb, row.get("stock_code"), year, quarter, fs_div_row)
                         row = convert_to_pure_quarter(row, prev_row)
-                    collected.append(row)
+                    collected += with_separate_annual(dart, row, period)
                     ok += 1
                 break
             except Exception as e:
@@ -1489,6 +1745,11 @@ def run_by_corp_codes(corp_codes: list, year: str, quarter: str, max_workers: in
 
     # DB upsert (50개씩 배치)
     if collected:
+        try:
+            fill_prior_year(sb, dart, collected)      # 성장률 계산 전에 — 새로 상장한 회사의 전년 대비
+        except Exception as e:
+            log.warning(f"[전년 비교 행] 실패(이번 수집은 계속): {e}")
+        _PRIOR.clear()
         # YoY/QoQ 계산을 위한 이전 분기 데이터 조회
         stock_codes = [r['stock_code'] for r in collected]
         prev_y_q, prev_q_val = get_prev_quarter(year, quarter)
@@ -1632,27 +1893,73 @@ def fin_report_rows(*frames):
     return out.reset_index(drop=True)
 
 
-_REPORT_PERIOD = re.compile(r'\((\d{4})\.(\d{2})\)')
-_PERIOD_QUARTER = {3: 'Q1', 6: 'Q2', 9: 'Q3', 12: 'Q4'}
-_DEC_FY_MONTHS = {'분기보고서': (3, 9), '반기보고서': (6,), '사업보고서': (12,)}   # 12월 결산 회사의 보고서 종류↔결산 달
-
-
 def report_quarter(report_nm):
-    """정기보고서 이름 → (연도, 분기). '분기보고서 (2026.09)' → ('2026', 'Q3'). 매일 18:30 재무수집과 07:30 재무 보충이 같이 쓴다.
+    """정기보고서 이름 → 달력 분기. '분기보고서 (2026.09)' → ('2026', 'Q3'). 매일 18:30 재무수집과 07:30 재무 보충이 같이 쓴다.
+    기간이 끝난 달만 보므로 결산월과 상관없다 — 3월 결산의 '반기보고서 (2026.09)'도 ('2026', 'Q3')이고, 어느 DART
+    보고서를 읽을지는 collect_one이 fiscal_year로 정한다. (2026-12-29 전에는 12월 결산이 아닌 회사를 버려
+    11월 재무백필만 받았다 — 6월 결산 2분기·사업보고서가 몇 달씩 비었다.)"""
+    p = fiscal_year.parse_report(report_nm)
+    return fiscal_year.calendar_quarter(p[1], p[2]) if p else (None, None)
 
-    12월 결산 회사의 짝(분기보고서 3·9월, 반기보고서 6월, 사업보고서 12월)만 분기로 본다. 짝이 안 맞으면 결산월이 다른
-    회사라 (None, None) — 3월 결산의 '반기보고서 (2026.09)'는 DART에선 2026 반기(11012)인데 달로 정하면 3분기(11014)를
-    찾게 돼 늘 '없음'(013)이었다(2026-11 메이슨캐피탈 등 11곳). 이런 회사는 토요일 재무백필이 DART 사업연도 기준으로 받는다
-    (2026 Q1·Q2 = 4~6월·4~9월). 6월 결산의 '분기보고서 (2026.09)'처럼 짝이 맞아 보이는 경우는 가려내지 못한다(드묾)."""
-    nm = report_nm or ''
-    m = _REPORT_PERIOD.search(nm)
-    if not m:
-        return None, None
-    mo = int(m.group(2))
-    kind = next((k for k in _DEC_FY_MONTHS if k in nm), None)
-    if kind is None or mo not in _DEC_FY_MONTHS[kind]:
-        return None, None
-    return m.group(1), _PERIOD_QUARTER[mo]
+
+def learn_fiscal_months(rows, dart=None):
+    """정기보고서 목록(DataFrame)에서 알고 있는 결산월과 어긋나는 회사를 찾아 fiscal_year에 남긴다.
+    재무가 이미 있던 회사는 결산월을 바꾼 것(그 기말부터), 없던 회사는 처음부터 그 결산월로 본다. 반환: 남긴 회사 수."""
+    if rows is None or getattr(rows, "empty", True):
+        return 0
+    n = 0
+    for r in rows.to_dict("records"):
+        cc = r.get("corp_code") or ""
+        if not cc or r.get("corp_cls", "Y") not in ("Y", "K") or is_reit(r.get("corp_name")) or _is_spac(r.get("corp_name")):
+            continue
+        got = fiscal_year.implied_month(r.get("report_nm"), cc)
+        if not got:
+            continue
+        month, since = got
+        try:
+            if not month:      # 분기보고서 이름만으로는 결산월을 모른다 → DART 기업개황
+                month = _acc_month(dart or OpenDartReader(DART_API_KEY), cc)
+                if not month or month == fiscal_year.fiscal_month(cc):
+                    continue
+            had = _get_sb().table("financials").select("corp_code").eq("corp_code", cc).limit(1).execute().data
+            if had and not since:
+                log.warning(f"[결산월] {r.get('corp_name')}({cc}): 결산월이 {month}월로 바뀐 듯 — 다음 사업·반기보고서에서 확정")
+                continue
+            fiscal_year.remember(cc, month, since if had else "")
+            log.warning(f"[결산월] {r.get('corp_name')}({cc}): {month}월 결산으로 기록{f' ({since}부터)' if had else ''}")
+            n += 1
+        except Exception as e:
+            log.warning(f"[결산월] {r.get('corp_name')}({cc}) 확인 실패: {e}")
+    return n
+
+
+def _acc_month(dart, corp_code: str) -> int:
+    """DART 기업개황의 결산월. 못 구하면 0."""
+    try:
+        return int((dart.company(corp_code) or {}).get("acc_mt") or 0)
+    except Exception:
+        return 0
+
+
+def _learn_new_companies(sb, dart, targets: list):
+    """재무가 한 번도 없던 회사 → 결산월 확인. 6월 결산의 '분기보고서 (2026.09)'는 12월 결산과 이름이 같아
+    이름만으로는 가려낼 수 없다."""
+    from db_utils import fetch_all_pages
+    codes = [t["corp_code"] for t in targets if t.get("corp_code") and not fiscal_year.segments(t["corp_code"])
+             and len(str(t.get("code") or "").split(".")[0]) == 6]
+    try:
+        have = set()
+        for i in range(0, len(codes), 50):
+            have |= {r["corp_code"] for r in fetch_all_pages(
+                sb.table("financials").select("corp_code").in_("corp_code", codes[i:i + 50]).order("id"))}
+        for cc in codes:
+            if cc not in have:
+                m = _acc_month(dart, cc)
+                if m and m != 12:
+                    fiscal_year.remember(cc, m)
+                    log.warning(f"[결산월] 새 회사 {cc}: {m}월 결산으로 기록")
+    except Exception as e:
+        log.warning(f"[결산월] 새 회사 확인 실패(12월로 봄): {e}")
 
 
 CATCHUP_DAYS = 7     # 재무 보충이 다시 보는 기간(어제까지 며칠)
@@ -1702,6 +2009,7 @@ def run_catchup(days: int = CATCHUP_DAYS, max_corps: int = CATCHUP_MAX, today=No
     active = {r['corp_code'] for r in fetch_all_pages(
         sb.table('companies').select('corp_code').eq('active', True).order('code')) if r.get('corp_code')}
 
+    learn_fiscal_months(fin_report_rows(df))
     todo, n_cand = {}, 0
     for (y, q), ccs in catchup_candidates(df, active).items():
         n_cand += len(ccs)
@@ -1859,7 +2167,8 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                 prev_q_map = {"Q2": "Q1", "Q3": "Q2", "Q4": "Q3"}
                 prev_q = prev_q_map.get(quarter)
                 prev_row = None
-                if prev_q:
+                period = fiscal_year.period(t["corp_code"], year, quarter)
+                if prev_q and not period:
                     if quarter == "Q4":
                         # Q4 변환: 반드시 DART Q3 누적값을 직접 조회
                         # (DB/캐시에는 Q3 단독값이 저장되어 있어 사용 불가)
@@ -1902,7 +2211,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                                 f"이전분기 데이터 없음, 현금흐름 미변환(누적 유지)"
                             )
 
-                row = convert_to_pure_quarter(row, prev_row)
+                row = to_single_fiscal(dart, row, period) if period else convert_to_pure_quarter(row, prev_row)
 
                 # 캐시에 현재 순수값 추가 (이후 종목의 성장률 계산에 활용)
                 normalized_code_cache = t["stock_code"].split(".")[0]
@@ -1951,7 +2260,8 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                     prev_q_map = {"Q2": "Q1", "Q3": "Q2", "Q4": "Q3"}
                     prev_q = prev_q_map.get(quarter)
                     prev_row = None
-                    if prev_q:
+                    period = fiscal_year.period(t["corp_code"], year, quarter)
+                    if prev_q and not period:
                         if quarter == "Q4":
                             prev_row = get_q3_cumulative(dart, t["corp_code"], year, fs_div)
                         else:
@@ -1972,7 +2282,7 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                                         prev_row = {col: res.data[0].get(col) for col in FLOW_COLS}
                                 except Exception as pe:
                                     log.warning(f"[재시도 DB조회실패] {t['corp_name']} {prev_q}: {pe}")
-                    row = convert_to_pure_quarter(row, prev_row)
+                    row = to_single_fiscal(dart, row, period) if period else convert_to_pure_quarter(row, prev_row)
                     if t["stock_code"] not in fin_cache:
                         fin_cache[t["stock_code"]] = {}
                     fin_cache[t["stock_code"]][(year, quarter, fs_div)] = _cache_entry(row)
@@ -1990,6 +2300,12 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                 log.error(f"[재시도 ❌] {t['corp_name']}: {e}")
             time.sleep(0.3)
         failed = retry_failed
+
+    try:
+        fill_prior_year(sb, dart, collected)
+    except Exception as e:
+        log.warning(f"[전년 비교 행] 실패(이번 수집은 계속): {e}")
+    _PRIOR.clear()
 
     # Supabase upsert (50개씩 배치)
     batch_upsert(sb, "financials", collected,

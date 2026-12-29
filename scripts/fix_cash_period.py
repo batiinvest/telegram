@@ -26,6 +26,7 @@ import re
 import time
 
 import collect_financials as CF
+import fiscal_year
 
 _UNIT = {"원": 1, "천원": 1_000, "백만원": 1_000_000}
 _NOTE = re.compile(r"\(\s*주\s*[\d,.\s]*\)")     # '현금및현금성자산(주5,6)'의 주석 번호
@@ -120,7 +121,7 @@ def main():
     for r in targets:
         name, y, qtr, fs, ta_db = r["corp_name"], r["bsns_year"], r["quarter"], r["fs_div"], r["total_assets"]
         try:
-            df = dart.finstate_all(r["corp_code"], bsns_year=str(y), reprt_code=CF.QUARTER_REPORT[qtr][0], fs_div=fs)
+            df = dart.finstate_all(r["corp_code"], bsns_year=str(y), reprt_code=fiscal_year.report_code(r["corp_code"], y, qtr), fs_div=fs)
         except Exception:
             df = None
         ta_api = None

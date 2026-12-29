@@ -31,6 +31,7 @@ from db_client import get_supabase_client
 from db_utils import fetch_all_pages
 from collect_utils import safe_execute
 import collect_financials as CF
+import fiscal_year
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--apply", action="store_true")
@@ -69,7 +70,7 @@ print(f"대상 {len(targets)}종목 · 채울 것 {len(todo)} · {'저장' if ar
 ok = skip = fail = 0
 for i, r in enumerate(todo, 1):
     y, qtr, fs = r["bsns_year"], r["quarter"], r["fs_div"]
-    rc = CF.QUARTER_REPORT.get(qtr, ("11011",))[0]
+    rc = fiscal_year.report_code(r["corp_code"], y, qtr)
     try:
         df = dart.finstate_all(r["corp_code"], bsns_year=str(y), reprt_code=rc, fs_div=fs)
     except Exception as e:

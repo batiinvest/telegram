@@ -43,12 +43,16 @@ except ImportError:
 from dotenv import load_dotenv
 load_dotenv()
 
+import fiscal_year
 # collect_financials 에서 핵심 함수 재사용
 from collect_financials import (
     collect_one,
     convert_to_pure_quarter,
     calculate_growth_rates,
     get_q3_cumulative,
+    to_single_fiscal,
+    with_separate_annual,
+    fill_prior_year,
     cumulative_prev_cf,
     build_fin_cache,
     FLOW_COLS,
@@ -187,8 +191,9 @@ def _collect_and_save(dart, sb, fin_cache: dict, t: dict,
     prev_q_map = {"Q2": "Q1", "Q3": "Q2", "Q4": "Q3"}
     prev_q     = prev_q_map.get(quarter)
     prev_row   = None
+    period     = fiscal_year.period(corp_code, year, quarter)   # 결산월이 12월이 아닌 회사
 
-    if prev_q:
+    if prev_q and not period:
         if quarter == "Q4":
             prev_row = get_q3_cumulative(dart, corp_code, year, fs_div)
             if not prev_row:
@@ -214,7 +219,15 @@ def _collect_and_save(dart, sb, fin_cache: dict, t: dict,
                    for pq in ("Q1", "Q2")}
             prev_row = cumulative_prev_cf(sb, stock_code, year, quarter, fs_div, _cp)
 
-    row = convert_to_pure_quarter(row, prev_row)
+    row = to_single_fiscal(dart, row, period) if period else convert_to_pure_quarter(row, prev_row)
+    *extra, row = with_separate_annual(dart, row, period)      # 연결을 사업보고서에서 처음 낸 해 → 별도 4분기도
+    if extra:
+        sb.table("financials").upsert(extra, on_conflict="corp_code,bsns_year,quarter,fs_div").execute()
+    fs_div = row["fs_div"]
+    try:
+        fill_prior_year(sb, dart, [row])
+    except Exception as e:
+        log.warning(f"[전년 비교 행] {corp_name} {year} {quarter}: {e}")
 
     # 캐시 갱신
     if stock_code not in fin_cache:

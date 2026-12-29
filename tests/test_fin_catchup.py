@@ -34,20 +34,17 @@ def test_report_quarter():
     assert cf.report_quarter('분기보고서 (2026.03)') == ('2026', 'Q1')
     assert cf.report_quarter('사업보고서 (2025.12)') == ('2025', 'Q4')
     assert cf.report_quarter('[기재정정]분기보고서 (2026.09)') == ('2026', 'Q3')   # 정정 여부는 fin_report_rows가 거른다
-    assert cf.report_quarter('분기보고서 (2026.08)') == (None, None)              # 3·6·9·12월 아님
+    assert cf.report_quarter('분기보고서 (2026.08)') == ('2026', 'Q3')              # 기간이 끝난 달이 든 달력 분기
     assert cf.report_quarter('감사보고서제출') == (None, None)
     assert cf.report_quarter(None) == (None, None)
 
 
 def test_report_quarter_other_fiscal_year_end():
-    # 3월 결산(메이슨캐피탈 등): DART는 4~9월 반기를 '2026 반기'로 둔다 — 달로 3분기를 찾으면 늘 없음(013)
-    assert cf.report_quarter('반기보고서 (2026.09)') == (None, None)
-    assert cf.report_quarter('분기보고서 (2026.06)') == (None, None)
-    assert cf.report_quarter('분기보고서 (2026.12)') == (None, None)
-    assert cf.report_quarter('사업보고서 (2026.03)') == (None, None)
-    # 9월 결산
-    assert cf.report_quarter('사업보고서 (2026.09)') == (None, None)
-    assert cf.report_quarter('반기보고서 (2027.03)') == (None, None)
+    # 결산월과 상관없이 기간이 끝난 달만 본다(2026-12-29) — 어느 DART 보고서인지는 fiscal_year가 정한다(test_fiscal_year)
+    assert cf.report_quarter('반기보고서 (2026.09)') == ('2026', 'Q3')     # 3월 결산(메이슨캐피탈)
+    assert cf.report_quarter('사업보고서 (2026.03)') == ('2026', 'Q1')
+    assert cf.report_quarter('사업보고서 (2026.09)') == ('2026', 'Q3')     # 9월 결산
+    assert cf.report_quarter('반기보고서 (2027.03)') == ('2027', 'Q1')
 
 
 # ── 2. 보충 후보 ─────────────────────────────────────────────────────────
@@ -60,15 +57,15 @@ def test_catchup_candidates_filters_and_groups():
         _r('D', '비활성', '분기보고서 (2026.09)', '20261113000400'),               # companies.active 아님
         _r('E', '에이스팩1호', '분기보고서 (2026.09)', '20261113000500', cls='K'),  # 스팩
         _r('F', '정정만', '[기재정정]분기보고서 (2026.09)', '20261113000600'),     # 정정본은 트리거 아님
-        _r('G', '결산8월', '분기보고서 (2026.08)', '20261113000700'),              # 3·6·9·12월 아님
-        _r('J', '3월결산', '반기보고서 (2026.09)', '20261112000750', cls='K'),     # 결산월이 다른 회사 — 토요일 백필 몫
+        _r('G', '결산8월', '분기보고서 (2026.08)', '20261113000700'),              # 결산월이 8월 — 기간이 끝난 달로 3분기
+        _r('J', '3월결산', '반기보고서 (2026.09)', '20261112000750', cls='K'),     # 결산월이 3월 — 기간이 끝난 달로 3분기
         _r('H', '연간', '사업보고서 (2025.12)', '20261111000800'),
         _r('A', '가', '분기보고서 (2026.09)', '20261116000900'),                   # 같은 회사·분기 다시 — 한 번만
         _r('I', '다', '분기보고서 (2026.09)', '20261112001000'),
     ])
     active = {'A', 'B', 'C', 'E', 'F', 'G', 'H', 'I', 'J'}
     out = cf.catchup_candidates(df, active)
-    assert out == {('2025', 'Q4'): ['H'], ('2026', 'Q2'): ['B'], ('2026', 'Q3'): ['I', 'A']}
+    assert out == {('2025', 'Q4'): ['H'], ('2026', 'Q2'): ['B'], ('2026', 'Q3'): ['J', 'I', 'A', 'G']}
     # 오래된 공시가 든 분기가 먼저(상한에 걸리면 앞에서부터 받는다)
     assert list(out) == [('2025', 'Q4'), ('2026', 'Q2'), ('2026', 'Q3')]
 

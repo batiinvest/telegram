@@ -20,8 +20,8 @@ earnings_stage.py
   - 원본 입력(DataGuide)으로 이 계산을 돌려 '데이터정리' 51,100칸 전부 일치 확인(2026-10-11).
 
 [원본과 다른 점]
-  - 입력: DataGuide 대신 우리 financials(DART 정기보고서, 종목별 연결 우선·없으면 별도 — 프론트
-    finPreferFs와 같음). 4분기 누적 행(사업보고서 연간값)은 같은 해 1~3분기가 다 있으면 빼서 4분기
+  - 입력: DataGuide 대신 우리 financials(DART 정기보고서, 분기마다 연결 우선·없으면 별도 — 원본·프론트
+    finPreferFs와 같음). 분기 이름은 원본처럼 달력 분기(fiscal_year.py — 결산월이 12월이 아닌 회사). 4분기 누적 행(사업보고서 연간값)은 같은 해 1~3분기가 다 있으면 빼서 4분기
     단독으로, 없으면 버린다(fin_rules.is_annual_q4 규칙, 프론트 finNormalizeQuarters와 같음).
   - financials 이력이 2023년 1분기부터라 증가율은 2024년 1분기부터, 국면도 그때부터 계산한다.
     국면은 직전 국면에 따라 갈려서 앞쪽 분기는 원본과 덜 맞는다. 원본 '데이터정리' 결과와 대조(10-11):
@@ -107,14 +107,8 @@ def quarter_grid(first, last):
     return out
 
 
-def prefer_fs(rows):
-    """한 종목의 행: CFS가 하나라도 있으면 CFS만, 없으면 OFS만 (프론트 finPreferFs와 같음)."""
-    want = 'CFS' if any(r.get('fs_div') == 'CFS' for r in rows) else 'OFS'
-    return [r for r in rows if r.get('fs_div') == want], want
-
-
-def quarter_values(rows):
-    """한 종목(같은 fs)의 행 → {(연, 분기): (매출, 영업익)} 분기 단독.
+def _one_basis(rows):
+    """한 종목·한 기준(연결 또는 별도)의 행 → {(연, 분기): (매출, 영업익)} 분기 단독.
     is_cumulative 4분기 = 사업보고서 연간값 → 같은 해 1~3분기가 다 있으면 빼서 4분기 단독, 없으면 버린다.
     1~3분기 누적 행의 손익은 분기 단독 그대로 맞다(fin_rules 머리말)."""
     by = {}
@@ -138,6 +132,19 @@ def quarter_values(rows):
             rev, op = sub(rev, 'revenue'), sub(op, 'operating_profit')
         out[(y, q)] = (rev, op)
     return out
+
+
+def quarter_values(rows):
+    """한 종목의 행 → ({(연, 분기): (매출, 영업익)} 분기 단독, {(연, 분기): 'CFS'|'OFS'}).
+    분기마다 연결(CFS)이 있으면 연결, 없으면 별도(OFS) — 원본과 같다(프론트 finPreferFs도 같음). 종목마다 한 가지로
+    고정하면 연결 → 별도로 바뀐 회사가 옛 분기에서 멈춘다(2026-12-29, 178종목). 연결 사업보고서만 있고 앞 분기 연결이
+    없으면 4분기를 떼어 낼 수 없으므로 그 분기는 별도(별도 연간 − 별도 1~3분기)를 쓴다."""
+    out, basis = {}, {}
+    for fs in ('OFS', 'CFS'):
+        for k, v in _one_basis([r for r in rows if r.get('fs_div') == fs]).items():
+            if k not in out or v != (None, None):
+                out[k], basis[k] = v, fs
+    return out, basis
 
 
 def compute_stock(qvals, grid, start_idx):
@@ -192,8 +199,9 @@ def _r(v, n=2):
     return None if v is None else round(float(v), n)
 
 
-def build_record(code, fs, hist):
-    """한 종목 계산 결과 → earnings_stage 행. 최근 분기 = 매출이 있는 마지막 분기."""
+def build_record(code, basis, hist):
+    """한 종목 계산 결과 → earnings_stage 행. 최근 분기 = 매출이 있는 마지막 분기.
+    basis = {(연, 분기): 'CFS'|'OFS'} — 최근 분기와 기준(연결/별도)이 다른 분기에만 history에 'fs'를 적는다(화면 안내용)."""
     have = [i for i, h in enumerate(hist) if h['rev'] is not None]
     if not have:
         return None
@@ -202,12 +210,14 @@ def build_record(code, fs, hist):
     prev = hist[li - 1] if li > 0 else None
     label = lambda h: f"{h['y']}Q{h['q']}"
     first = next(i for i in have)
+    fs = basis.get((last['y'], last['q']), 'OFS')
     history = [{
         'p': label(h),
         'rev': _r(h['rev'] / 1e8 if h['rev'] is not None else None),   # 억원
         'op': _r(h['op'] / 1e8 if h['op'] is not None else None),
         'sg': _r(h['sg']), 'og': _r(h['og']), 'sp': _r(h['sp']),
         'hi': h['hi'], 'st': _st(h['st']),
+        **({'fs': basis[(h['y'], h['q'])]} if basis.get((h['y'], h['q']), fs) != fs else {}),
     } for h in hist[first:li + 1]]
     trail = [[label(h), _st(h['st'])] for h in hist[max(first, li - TRAIL + 1):li + 1]]
     return {
@@ -246,9 +256,8 @@ def compute_all(fin_rows, codes=None):
     start = 4
     recs = []
     for code, rows in by.items():
-        rows_fs, fs = prefer_fs(rows)
-        hist = compute_stock(quarter_values(rows_fs), grid, start)
-        rec = build_record(code, fs, hist)
+        qvals, basis = quarter_values(rows)
+        rec = build_record(code, basis, compute_stock(qvals, grid, start))
         if rec:
             recs.append(rec)
     return recs, grid

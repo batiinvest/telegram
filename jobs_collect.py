@@ -416,7 +416,8 @@ def job_collect_financials():
             filtered = fin_report_rows(*_lists)
             if not filtered.empty:
                 # 종목별로 report_nm에서 실제 분기 파싱 → 분기별 그룹핑
-                from collect_financials import run_by_corp_codes
+                from collect_financials import run_by_corp_codes, learn_fiscal_months
+                learn_fiscal_months(filtered, dart)      # 결산월이 다른 회사 — 분기 이름을 정하기 전에
                 quarter_groups = {}  # {(year, quarter): [corp_code, ...]}
                 seen = {}
 

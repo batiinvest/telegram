@@ -303,7 +303,8 @@ class DartRoutingBot:
                     .execute().data or [])
             if not rows:
                 return ''
-            fs = 'CFS' if any(r.get('fs_div') == 'CFS' for r in rows) else 'OFS'
+            # 가장 최근 분기의 기준(연결 우선) — 연결이 한 번이라도 있으면 연결로 고정하던 방식은 별도로 바뀐 회사가 옛 분기에 멈춤
+            fs = max(rows, key=lambda r: (str(r.get('bsns_year')), str(r.get('quarter')), r.get('fs_div') == 'CFS'))['fs_div']
             rows = [r for r in rows if r.get('fs_div') == fs]
 
             def _qn(r):

@@ -33,6 +33,7 @@ load_dotenv('/home/kjhofone/.env')
 import pandas as pd
 
 import collect_financials as CF
+import fiscal_year
 from collect_utils import safe_execute
 from db_client import get_supabase_client
 from db_utils import fetch_all_pages
@@ -85,7 +86,7 @@ def _get(url, p):
 
 def fetch_single(r):
     j = _get(URL, dict(corp_code=r["corp_code"], bsns_year=r["bsns_year"],
-                       reprt_code=CF.QUARTER_REPORT[r["quarter"]][0], fs_div=r["fs_div"]))
+                       reprt_code=fiscal_year.report_code(r["corp_code"], r["bsns_year"], r["quarter"]), fs_div=r["fs_div"]))
     rows = j.get("list") or []
     return {"id": r["id"], "st": j.get("status"), "ccy": rows[0].get("currency") if rows else None,
             "bs": [[x.get("account_id"), x.get("account_nm"), x.get("thstrm_amount"), x.get("ord")]
@@ -106,7 +107,8 @@ def fetch_multi(w):
 def fetch(d, todo):
     by = defaultdict(set)
     for r in todo:
-        by[(r["bsns_year"], r["quarter"])].add(r["corp_code"])
+        if not fiscal_year.segments(r["corp_code"]):      # 결산월이 12월이 아닌 회사는 분기마다 보고서 종류가 달라 따로만 받는다
+            by[(r["bsns_year"], r["quarter"])].add(r["corp_code"])
     groups = [(y, q, i, sorted(c)[i:i + 40]) for (y, q), c in sorted(by.items()) for i in range(0, len(c), 40)]
     have = {tuple(x["k"]) for x in read(d, "multi.jsonl")}
     done = {x["id"] for x in read(d, "single.jsonl")}
