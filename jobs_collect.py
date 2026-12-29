@@ -1334,7 +1334,7 @@ def job_us_flow():
     야후 일봉 2년과 유통주식수로 계산한다(약 1분 30초). 한국 휴장일에도 돈다. 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다.
     종목 목록은 7일, 주식수는 30일마다 다시 받는다. 미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다.
     이어서 같은 시세로 '미국 종목 순위' 네 표(kind='us_rank')를 낸다 — SPY · 나스닥100 수정 종가 · 업종 ETF만 더 받는다(약 40초).
-    그다음 자산배분 전략(kind='alloc') · 시장 점검(kind='mcheck')도 잇는다."""
+    그다음 자산배분 전략(kind='alloc') · 시장 점검(kind='mcheck') · 투자노트 미국 표의 종가와 기준가도 잇는다."""
     try:
         logging.info("🫧 [미국압력] collect_us_flow 실행 시작")
         import collect_us_flow
@@ -1358,6 +1358,7 @@ def job_us_flow():
         except Exception as e:
             logging.error(f"❌ [{label}] 오류: {e}")
             mark_failed(e)
+    _note_book('us')
 
 
 @_job()
@@ -1624,6 +1625,18 @@ def job_portfolio_nav():
         logging.info(f"=== [기준가] 완료: {r.get('date')} 기준가 {r.get('price')} ===")
     except Exception as e:
         logging.error(f"❌ [기준가] 오류: {e}")
+        mark_failed(e)
+    _note_book('irp')
+
+
+def _note_book(book: str):
+    """투자노트 미국 주식 · IRP 표 — 종목 목록과 종가 · 기준가(collect_note_books.py). 미국은 07:50 · 09:20, IRP는 16:30 잡에 이어서."""
+    try:
+        import collect_note_books
+        r = collect_note_books.run(book)
+        logging.info(f"=== [투자노트 {book}] 완료: 목록 {r['n']}종목 · {r.get('date') or '표에 종목 없음'} ===")
+    except Exception as e:
+        logging.error(f"❌ [투자노트 {book}] 오류: {e}")
         mark_failed(e)
 
 
