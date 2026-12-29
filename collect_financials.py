@@ -2277,31 +2277,16 @@ def run(year: str, quarter: str, all_listed: bool = False, max_workers: int = 3,
                 row = collect_one(dart, t["corp_code"], t["stock_code"], t["corp_name"], year, quarter)
                 if row:
                     fs_div = row.get("fs_div", "CFS")
-                    prev_q_map = {"Q2": "Q1", "Q3": "Q2", "Q4": "Q3"}
-                    prev_q = prev_q_map.get(quarter)
                     prev_row = None
                     period = fiscal_year.period(t["corp_code"], year, quarter)
-                    if prev_q and not period:
+                    if quarter != "Q1" and not period:
                         if quarter == "Q4":
                             prev_row = get_q3_cumulative(dart, t["corp_code"], year, fs_div)
                         else:
-                            normalized_code = t["stock_code"].split(".")[0]
-                            cached = fin_cache.get(normalized_code, {}).get((year, prev_q, fs_div))
-                            if cached:
-                                prev_row = cached
-                            else:
-                                try:
-                                    res = sb.table("financials") \
-                                        .select(",".join(["bsns_year","quarter","fs_div"] + FLOW_COLS)) \
-                                        .eq("stock_code", normalized_code) \
-                                        .eq("bsns_year", year) \
-                                        .eq("quarter", prev_q) \
-                                        .eq("fs_div", fs_div) \
-                                        .limit(1).execute()
-                                    if res.data:
-                                        prev_row = {col: res.data[0].get(col) for col in FLOW_COLS}
-                                except Exception as pe:
-                                    log.warning(f"[재시도 DB조회실패] {t['corp_name']} {prev_q}: {pe}")
+                            # 앞 분기들의 합을 뺀다 — 직전 한 분기만 빼면 3분기 현금흐름이 1분기만큼 커진다(9f0bf6d 때 이 길만 빠졌음)
+                            code = t["stock_code"].split(".")[0]
+                            _cp = {pq: fin_cache.get(code, {}).get((year, pq, fs_div)) for pq in ("Q1", "Q2")}
+                            prev_row = cumulative_prev_cf(sb, code, year, quarter, fs_div, _cp)
                     row = to_single_fiscal(dart, row, period) if period else convert_to_pure_quarter(row, prev_row)
                     if t["stock_code"] not in fin_cache:
                         fin_cache[t["stock_code"]] = {}
