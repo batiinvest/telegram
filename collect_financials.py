@@ -397,9 +397,9 @@ def calc_cashflow_derived(row: dict) -> dict:
     dep         = row.get("depreciation")     # 감가상각비
     amo         = row.get("amortization")     # 무형자산상각비
 
-    # D&A 합계 (어느 하나라도 있으면 계산)
+    # D&A 합계 — 감가상각비를 모르면 무형 몫만으로 만들지 않는다(EBITDA가 일부만 더한 값이 된다)
     da = None
-    if dep is not None or amo is not None:
+    if dep is not None:
         da = (dep or 0) + (amo or 0)
         if da > 0:
             result["da"] = da
@@ -471,7 +471,83 @@ def _rev_rank(acct: str) -> int:
     return _REVENUE_RANK.get(_norm_acct(acct), 999)
 
 
-_DEP_PART = ("사용권자산", "투자부동산")     # 감가상각비 가운데 일부만 담은 줄
+# ── 감가상각비 · 무형자산상각비 (2026-12-29) ──
+# 현금흐름표의 조정 줄은 서로 더해지는 값이다 — 유형자산 · 사용권자산 · 투자부동산 줄을 모두 더해야 보고서의 '조정 합계'와
+# 맞는다(하이트진로 · 성우하이텍 · 오리온 2025 사업보고서로 확인). 전에는 먼저 나온 한 줄만 읽어 동원산업 상반기가
+# 1,290억이 아니라 8억이었다(117곳).
+_DA_COLS = ("depreciation", "amortization")
+_DEP_PART = ("사용권자산", "투자부동산", "생물자산", "기타의감가상각")     # 일부만 담은 줄 — 이것만 있으면 전체가 아니다
+_DA_NOT = ("대손", "손상", "손실", "누계", "처분", "평가", "환입", "상각후", "할인", "할증", "계약", "선급", "이연", "사채",
+           "채권", "대출", "차입", "비유동", "계정", "취득", "보조금")
+_DA_BOTH = re.compile(r"유[·,.]?무형|감가상각비?(및|와|과|[,·/])(기타)?(무형|상각)|무형자산상각비?(및|와|과|[,·/])감가")
+
+
+def _da_kind(name, account_id="") -> Optional[str]:
+    """상각 줄의 갈래: 'depreciation'(유형 · 사용권 · 투자부동산, 무형까지 합친 줄 포함) / 'amortization'(무형) / None."""
+    n = _norm_acct(str(name))
+    if "상각" not in n or any(w in n for w in _DA_NOT):
+        return None
+    if _DA_BOTH.search(n):
+        return "depreciation"
+    if any(w in n for w in ("무형", "개발비", "영업권", "소프트웨어")):
+        return "amortization"
+    if any(w in n for w in ("감가상각", "유형자산", "사용권자산", "투자부동산", "생물자산")):
+        return "depreciation"
+    tag = str(account_id or "")
+    if tag.endswith(("DepreciationExpense", "DepreciationAndAmortisationExpense")):
+        return "depreciation"
+    return "amortization" if tag.endswith("AmortisationExpense") else None
+
+
+def _dep_whole(n) -> bool:
+    """유형자산까지 담은 감가상각비 줄인가('감가상각비' · '감가상각비및투자부동산상각비'). '감가상각비(사용권자산)'은 아니다."""
+    return "유형자산" in n or bool(re.match(r"감가상각비?(및|와|과)", n)) or not any(w in n for w in _DEP_PART)
+
+
+def _sum_lines(lines) -> int:
+    """줄들의 합. 한 줄이 나머지의 합과 같으면(소계 · 같은 줄이 두 번) 그 줄만."""
+    v = sorted((abs(a) for a, _ in lines), reverse=True)
+    return v[0] if len(v) > 1 and v[0] and abs(v[0] - sum(v[1:])) <= max(1000, v[0] * 1e-6) else sum(v)
+
+
+def _pick_da(df, amount_of) -> dict:
+    """{'depreciation': (금액, 계정명), 'amortization': …} — 1월부터 누적.
+    현금흐름표 줄의 합. 거기 전체 줄이 없으면(없음 · 사용권자산 등 일부뿐) 손익계산서 줄의 누적 칸 — 손익계산서의 당기 칸은
+    그 분기 금액이라, 그것을 누적으로 여기면 앞 분기를 또 빼서 2 · 3분기가 0에 가까워진다(LG유플러스)."""
+    cf, pl = {c: [] for c in _DA_COLS}, {c: [] for c in _DA_COLS}
+    for _, r in df.iterrows():
+        kind = _da_kind(r.get("account_nm", ""), r.get("account_id"))
+        sj = r.get("sj_div")
+        amt = amount_of(r) if kind and sj in ("CF", "IS", "CIS", None) else None
+        if amt is None:
+            continue
+        name = _norm_acct(str(r.get("account_nm", "")))
+        if sj in ("IS", "CIS"):
+            ytd = parse_amount(str(r.get("thstrm_add_amount", "")))
+            if ytd is not None and amt == parse_amount(str(r.get("thstrm_amount", ""))):
+                amt = ytd
+            if amt:
+                pl[kind].append((amt, name))
+        else:
+            cf[kind].append((amt, name))
+    # '감가상각비와 상각비' 줄이 따로 적은 감가 + 무형의 합이면 소계 — 더하지 않는다(다올투자증권 · 유안타증권)
+    rest = [x for x in cf["depreciation"] if not _DA_BOTH.search(x[1])]
+    if rest and len(rest) < len(cf["depreciation"]):
+        both = sum(abs(a) for a, n in cf["depreciation"] if _DA_BOTH.search(n))
+        if abs(both - sum(abs(a) for a, _ in rest + cf["amortization"])) <= max(1000, both * 1e-3):
+            cf["depreciation"] = rest
+    out = {}
+    for c in ("amortization", "depreciation"):
+        lines = cf[c]
+        whole = c == "amortization" or any(_dep_whole(n) for _, n in lines)
+        if pl[c] and not (lines and whole):
+            total = _sum_lines(pl[c])
+            if c == "depreciation" and "amortization" in out and any(_DA_BOTH.search(n) for _, n in pl[c]):
+                total -= abs(out["amortization"][0])       # 합친 줄 — 무형 몫을 두 번 세지 않게
+            out[c] = (total, pl[c][0][1])
+        elif lines:
+            out[c] = (_sum_lines(lines), lines[0][1])
+    return out
 
 
 def _pick_accounts(df, amount_of, cols=None) -> dict:
@@ -486,14 +562,11 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         연간값으로 남았다.
       - 영업이익: 이름으로 못 찾으면 손익계산서의 표준 영업이익 줄(_OP_IDS, 0 아닌 첫 값).
       - 순이익: 이름으로 못 찾거나 지배주주 몫 · 계속영업분이면 손익계산서의 표준 순이익 합계 줄(_NI_IDS).
-      - 감가상각비 · 무형자산상각비 등 CASHFLOW_COLS: 현금흐름표 줄(1월부터 누적). 거기 없을 때만 손익계산서 줄의 누적 칸 —
-        손익계산서의 당기 칸은 그 분기 금액이라, 그것을 읽으면 앞 분기를 또 빼서 2·3분기가 0에 가까워진다(LG유플러스, 2026-12-29).
-        현금흐름표에 사용권자산 · 투자부동산 몫(_DEP_PART)만 있고 전체 줄이 없으면 손익계산서 줄을 쓴다(푸른저축은행).
-        ⚠️ 몫 줄과 전체 줄이 함께 있으면 지금은 먼저 나온 줄 — 117곳(동원산업 · 오리온 …)이 몫만 저장돼 있다. 전체 줄로
-        바꾸려면 저장된 지난 분기도 함께 다시 받아야 한다(코드만 바꾸면 다음 분기에서 앞 분기 몫만 빠진다).
+      - 감가상각비 · 무형자산상각비: _pick_da(현금흐름표 줄의 합).
+      - 그 밖의 현금흐름 칸: 현금흐름표 줄만.
       - 나머지: 첫 값(0이면 뒤의 실제값).
     amount_of(r) → 금액 또는 None. cols를 주면 그 컬럼만."""
-    picked, by_id, op_by_id, ni_by_id, ins, pl_cf, dep_whole = {}, [], [], [], {}, {}, False
+    picked, by_id, op_by_id, ni_by_id, ins = {}, [], [], [], {}
     for _, r in df.iterrows():
         acct = str(r.get("account_nm", "")).strip()
         col  = resolve_account(acct)
@@ -518,13 +591,8 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
             ni_by_id.append((amt, acct))
         if not col or (cols is not None and col not in cols):
             continue
-        if col in CASHFLOW_COLS and r.get("sj_div") not in ("CF", None):
-            if is_pl and amt:
-                ytd = parse_amount(str(r.get("thstrm_add_amount", "")))
-                pl_cf.setdefault(col, (amt if ytd is None else ytd, acct))
+        if col in _DA_COLS or (col in CASHFLOW_COLS and r.get("sj_div") not in ("CF", None)):
             continue
-        if col == "depreciation" and ("유형자산" in acct or not any(w in acct for w in _DEP_PART)):
-            dep_whole = True
         if col not in picked:
             # 첫 등장: 0이라도 일단 저장 (DART에서 실제 0 보고한 경우)
             picked[col] = (amt, acct)
@@ -535,11 +603,8 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         elif picked[col][0] == 0 and amt != 0:
             # 기존에 0이 저장됐는데 뒤에 실제값(비-0)이 나오면 교체
             picked[col] = (amt, acct)
-    for col, (amt, acct) in sorted(pl_cf.items()):          # 무형(amortization) 먼저 — 합친 줄에서 뺄 수 있게
-        if col not in picked or (col == "depreciation" and not dep_whole):
-            if col == "depreciation" and "amortization" in picked and re.search(r"무형|감가상각비(및|와)상각", _norm_acct(acct)):
-                amt -= abs(picked["amortization"][0])      # '감가상각비와무형자산상각비' — 무형 몫을 두 번 세지 않게
-            picked[col] = (amt, acct)
+    if cols is None or any(c in cols for c in _DA_COLS):
+        picked.update({c: v for c, v in _pick_da(df, amount_of).items() if cols is None or c in cols})
     if len(ins) == 2 and (cols is None or 'revenue' in cols) and (
             'revenue' not in picked or not picked['revenue'][0] or _rev_rank(picked['revenue'][1]) == 999):   # '영업수익 0' 줄만 남긴 보고서(한화생명 2023)
         picked['revenue'] = (sum(ins.values()), '보험영업수익+투자영업수익')
@@ -1039,7 +1104,7 @@ def get_q3_cumulative(dart, corp_code: str, year: str, fs_div: str = "CFS") -> O
 
 
 # 직전 분기보고서에 이 계정이 없으면 분기 단독을 알 수 없는 칸(연구개발비처럼 연간에만 적는 계정은 그대로 둔다)
-_FY_MUST = ("revenue", "gross_profit", "cogs", "sga", "operating_profit", "net_income", "pretax_income")
+_FY_MUST = ("revenue", "gross_profit", "cogs", "sga", "operating_profit", "net_income", "pretax_income", "depreciation")
 
 
 def _fiscal_cumulative(dart, row: dict, p) -> Optional[dict]:
@@ -1101,7 +1166,7 @@ def to_single_fiscal(dart, row: dict, p) -> dict:
         if prev is None or (c in prev and prev[c] is None) or (c not in prev and c in _FY_MUST):
             out[c] = None
         elif c in prev:
-            out[c] = cur - prev[c]
+            out[c] = None if c == "depreciation" and cur < prev[c] else cur - prev[c]
     if p.annual:
         out.update(_flow_ratios(out))
     for c in DERIVED_CF_COLS:
@@ -1125,7 +1190,7 @@ def cumulative_prev_cf(sb, code, year, quarter, fs_div, cache_priors=None):
         return None
     code = str(code).split(".")[0]
     cache_priors = cache_priors or {}
-    acc = {}
+    acc, blank = {}, False
     for pq in priors:
         src = cache_priors.get(pq)
         if src is None:
@@ -1142,6 +1207,9 @@ def cumulative_prev_cf(sb, code, year, quarter, fs_div, cache_priors=None):
                 v = src.get(col)
                 if v is not None:
                     acc[col] = acc.get(col, 0) + v
+            blank = blank or src.get("depreciation") is None
+    if blank:                                 # 앞 분기 감가상각비를 모르면 그 누적도 모른다 — 두 분기 몫이 3분기에 들어가지 않게
+        acc.pop("depreciation", None)
     return acc or None
 
 
@@ -1178,6 +1246,10 @@ def convert_to_pure_quarter(row: dict, prev_row: Optional[dict]) -> dict:
         prev = prev_row.get(col)
         if cur is not None and prev is not None:
             converted[col] = cur - prev
+            if col == "depreciation" and cur < prev:
+                converted[col] = None      # 보고서마다 담은 줄이 다르다(호텔신라 2021 — 연간에만 사용권자산이 없음) — 모르는 값
+        elif cur is not None and col == "depreciation":
+            converted[col] = None      # 앞 보고서에 줄이 없어 나눌 수 없다 — 누적을 그 분기 값으로 두지 않는다
 
     # ── 손익계산서 ──
     if quarter == "Q4":
