@@ -100,6 +100,7 @@ def test_insurance_revenue_is_insurance_plus_investment():
            _acc(OP, '영업이익', 50)]
     assert _pick(_df(ins))['revenue'] == 1300
     assert _pick(_df(ins + [_acc(REV, '매출액', 1290)]))['revenue'] == 1290     # 합계 줄이 있으면 그것
+    assert _pick(_df([_acc(REV, '영업수익', 0)] + ins))['revenue'] == 1300        # 합계 줄이 0이면 쓰지 않음
     assert _pick(_df(ins[1:])).get('revenue') is None                            # 투자영업수익만으로는 매출이 아니다
 
 
@@ -240,3 +241,41 @@ def test_stage_history_marks_quarters_on_another_basis():
     rows = [{**_q('2025', f'Q{i}', 'CFS' if i < 3 else 'OFS', 10 + i), 'stock_code': '000890'} for i in (1, 2, 3, 4)]
     rec = es.compute_all(rows)[0][0]
     assert rec['fs_div'] == 'OFS' and [h.get('fs') for h in rec['history']] == ['CFS', 'CFS', None, None]
+
+
+@pytest.mark.parametrize('name,col', [
+    ('영업이익(손실)', 'operating_profit'), ('Ⅴ. 영업이익(손실)', 'operating_profit'), ('영업순손익', 'operating_profit'),
+    ('계속영업이익(손실)', None), ('비지배지분에 귀속될 계속영업이익(손실)', None), ('기타영업손익', None), ('기타 영업이익(비용)', None),
+    ('계속영업기본주당이익(손실) - 보통주', None), ('순영업이익', None), ('총영업이익', None), ('기타의영업손익', None), ('신용손실충당금 반영전 영업이익', None),
+    ('지분법 적용대상인 관계기업의 반기순손실에 대한 지분', None), ('후속적으로 당기순이익으로 재분류되는 항목', None),
+    ('중단영업 연결반기순이익(손실)', None), ('재화의 판매로 인한 수익(매출액)에 대한 매출원가', 'cogs'),
+    ('지배기업의 소유주에게 귀속되는 계속영업포괄손익', None), ('비지배지분에 귀속되는 계속영업포괄손익', None),
+    ('지배기업의 소유주에게 귀속될 계속영업손익', 'net_income'), ('계속영업당기순이익', 'net_income'), ('당기순이익(손실)', 'net_income')])
+def test_lines_that_only_look_like_operating_profit(name, col):
+    assert cf.resolve_account(name) == col
+
+
+def test_financial_company_takes_the_real_operating_profit_line():
+    # 삼성생명 2024 1분기 줄 차례 — 귀속 · 계속영업 줄이 영업이익 · 당기순이익보다 먼저 나온다
+    v = _pick(_df([_acc('ifrs-full_InvestmentIncome', '투자서비스수익', 7060), _acc('ifrs-full_RevenueFromInterest', '이자수익(매출액)', 2112),
+               _acc('x1', '비지배지분에 귀속되는 계속영업포괄손익', 47), _acc('dart_OperatingIncomeInsurance', '보험영업수익', 2259),
+               _acc('x2', '비지배지분에 귀속될 계속영업이익(손실)', 41), _acc('ifrs-full_ProfitLoss', '당기순이익(손실)', 663),
+               _acc('ifrs-full_ProfitLossFromOperatingActivities', '영업이익(손실)', 746)]))
+    assert (v['revenue'], v['operating_profit'], v['net_income']) == (7060 + 2259, 746, 663)
+
+
+def test_net_income_is_the_total_line():
+    part = _acc('x', '지배기업의 소유주에게 귀속되는 당기순이익(손실)', 90)
+    assert _pick(_df([part, _acc(NI, '반기의 순이익', 100)]))['net_income'] == 100      # 지배주주 몫보다 합계
+    assert _pick(_df([_acc('y', '당기순이익', 80), part, _acc(NI, '합계', 100)]))['net_income'] == 80   # 이름이 분명하면 그대로
+    assert _pick(_df([part]))['net_income'] == 90                                       # 합계 줄이 없으면 있는 것
+    assert _pick(_df([_acc(NI, '순이익', 100, sj='CF')])).get('net_income') is None     # 현금흐름표의 순이익은 쓰지 않음
+
+
+def test_part_of_revenue_gives_way_to_the_total():
+    goods = _acc('x', '상품매출액', 21)
+    assert _pick(_df([goods, _acc(REV, '수익 합계', 117)]))['revenue'] == 117
+    assert _pick(_df([goods, _acc(REV, '매출액', 117)]))['revenue'] == 117
+    assert _pick(_df([goods]))['revenue'] == 21
+    other = _acc('y', '기타수익(매출액)', 2)
+    assert _pick(_df([_acc(REV, '수익 합계', 117), other, _acc('z', '재화의 판매로 인한 수익(매출액)', 115), goods]))['revenue'] == 117

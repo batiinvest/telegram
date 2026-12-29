@@ -229,40 +229,48 @@ ACCOUNT_MAP = {
     "영업권상각비":                 "amortization",   # 일부 기업
 }
 
+# 이름에 '영업이익'이 들어 있어도 영업이익이 아닌 줄. 은행 · 증권 · 보험사는 영업이익보다 이런 줄이 먼저 나와 '계속영업손익'
+# (지배기업 귀속) · '기타영업손익' · '계속영업 주당이익'이 영업이익으로 저장돼 있었다(신한지주 2026 2분기 −5,268억, 실제 24,763억. 2026-12-29).
+# '순영업이익' · '총영업이익'은 충당금 · 판관비를 빼기 전 이익(기업은행 · 하나금융 · SK증권 · 삼성증권)이라 영업이익이 아니다.
+_NOT_OP = ("계속영업", "중단영업", "기타영업", "기타 영업", "기타의영업", "기타의 영업", "순영업", "총영업", "반영전", "귀속", "주당")
+# '당기순이익'이 들어 있어도 회사 순이익이 아닌 줄(관계기업 순이익의 우리 몫, 나중에 순이익으로 바뀔 포괄손익, 중단영업)
+_NOT_NI = ("지분법", "관계기업", "공동기업", "재분류", "중단영업")
+
+
 # 2단계: 패턴 매칭 (정확 일치 실패 시 순서대로 적용)
 # (포함 키워드 리스트, 제외 키워드 리스트, DB 컬럼)
 ACCOUNT_PATTERNS = [
     # 매출 — "매출액" 또는 단순 "매출" (채권/원가/총이익 제외)
-    (["수익(매출액)"],                [],                              "revenue"),
+    (["수익(매출액)"],                ["원가"],                        "revenue"),
     (["매출액"],                     ["채권","원가","총이익","기타"],    "revenue"),
     (["매출"],                       ["채권","원가","총이익","기타","비유동"], "revenue"),
     # 영업이익 — 이익/손익/손실 모든 변형
     (["매출원가"],                   ["채권","총이익","비유동"],        "cogs"),
     (["판매비","관리비"],             ["주당","비율"],                   "sga"),
     (["판관비"],                     ["주당","비율"],                   "sga"),
-    (["영업이익"],                   ["외","수익","비용","현금"],   "operating_profit"),
-    (["영업손익"],                   ["외","수익","비용","현금"],   "operating_profit"),
-    (["영업손실"],                   ["외","수익","비용","현금"],   "operating_profit"),
+    (["영업이익"],                   ["외","수익","비용","현금",*_NOT_OP],   "operating_profit"),
+    (["영업손익"],                   ["외","수익","비용","현금",*_NOT_OP],   "operating_profit"),
+    (["영업손실"],                   ["외","수익","비용","현금",*_NOT_OP],   "operating_profit"),
     # 순이익 — 손실/손익/손 모든 변형
-    (["계속영업", "순이익"],          ["비용","세","주당","법인"],   "net_income"),
-    (["계속영업", "순손익"],          ["비용","세","주당","법인"],   "net_income"),
-    (["계속영업", "순손"],            ["비용","세","주당","법인","귀속"], "net_income"),
-    (["계속영업", "귀속"],            ["비용","세","주당","법인"],   "net_income"),
-    (["분기순이익"],                  ["비지배","주당"],            "net_income"),
-    (["분기순손실"],                  ["비지배","주당"],            "net_income"),
-    (["분기순손익"],                  ["비지배","주당"],            "net_income"),
-    (["반기순이익"],                  ["비지배","주당"],            "net_income"),
-    (["반기순손실"],                  ["비지배","주당"],            "net_income"),
-    (["반기순손익"],                  ["비지배","주당"],            "net_income"),
-    (["당기순이익"],                  ["비지배","주당"],            "net_income"),
-    (["당기순손실"],                  ["비지배","주당"],            "net_income"),
-    (["당기순손익"],                  ["비지배","주당"],            "net_income"),
-    (["연결", "순이익"],              ["비지배","주당"],            "net_income"),
-    (["연결", "순손익"],              ["비지배","주당"],            "net_income"),
-    (["연결", "순손실"],              ["비지배","주당"],            "net_income"),
-    (["지배주주", "순이익"],           ["비지배","주당","포괄"],      "net_income"),
-    (["지배주주", "순손실"],           ["비지배","주당","포괄"],      "net_income"),
-    (["지배주주", "순손익"],           ["비지배","주당","포괄"],      "net_income"),
+    (["계속영업", "순이익"],          ["비용","세","주당","법인","비지배","포괄",*_NOT_NI],   "net_income"),
+    (["계속영업", "순손익"],          ["비용","세","주당","법인","비지배","포괄",*_NOT_NI],   "net_income"),
+    (["계속영업", "순손"],            ["비용","세","주당","법인","귀속","비지배","포괄",*_NOT_NI], "net_income"),
+    (["계속영업", "귀속"],            ["비용","세","주당","법인","비지배","포괄",*_NOT_NI],   "net_income"),
+    (["분기순이익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["분기순손실"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["분기순손익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["반기순이익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["반기순손실"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["반기순손익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["당기순이익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["당기순손실"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["당기순손익"],                  ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["연결", "순이익"],              ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["연결", "순손익"],              ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["연결", "순손실"],              ["비지배","주당",*_NOT_NI],            "net_income"),
+    (["지배주주", "순이익"],           ["비지배","주당","포괄",*_NOT_NI],      "net_income"),
+    (["지배주주", "순손실"],           ["비지배","주당","포괄",*_NOT_NI],      "net_income"),
+    (["지배주주", "순손익"],           ["비지배","주당","포괄",*_NOT_NI],      "net_income"),
     # 세전이익
     (["법인세비용차감전", "순이익"],    ["주당"],                    "pretax_income"),
     (["법인세비용차감전", "순손익"],    ["주당"],                    "pretax_income"),
@@ -444,10 +452,14 @@ for _i, _a in enumerate(_REVENUE_PRIORITY):
 
 # 이름으로 매출을 못 찾을 때 쓰는 XBRL 표준 매출 계정 (손익계산서 줄만)
 _REVENUE_IDS = ('ifrs-full_Revenue', 'ifrs_Revenue')
+_REV_PART = ('상품매출', '제품매출', '용역매출', '기타수익', '재화의판매', '용역의제공')      # 매출의 일부 — 합계 줄(위 계정)이 있으면 그것을 쓴다(케이아이이)
 # 이름으로 영업이익을 못 찾을 때 쓰는 표준 계정 (손익계산서 줄만). 2026-10-17: 원익IPS '영업순손익'·
 # 우리기술투자 '영업활동으로부터의 이익(손실)'이 이름으로 안 잡혀 영업이익이 2023년부터 대부분 빈칸이었다.
 _OP_IDS = ('dart_OperatingIncomeLoss', 'ifrs-full_ProfitLossFromOperatingActivities',
            'ifrs_ProfitLossFromOperatingActivities')
+# 순이익은 비지배 몫까지 더한 합계 줄. 이름으로 고른 것이 지배주주 몫 · 계속영업분이거나 못 찾았으면 이 계정의 줄을 쓴다.
+_NI_IDS = ('ifrs-full_ProfitLoss', 'ifrs_ProfitLoss')
+_NI_PART = ("귀속", "지배", "계속영업")
 
 
 # 보험사 매출 = 보험영업수익 + 투자영업수익(회사에 따라 '보험서비스수익'·'투자서비스수익'). 손익계산서에 합계 줄이 없어
@@ -470,9 +482,10 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
         2026-10-12: 이 둘로 매출 빈칸 38행(하이트진로홀딩스 2025 3분기 등) — 3분기가 비면 4분기 매출이
         연간값으로 남았다.
       - 영업이익: 이름으로 못 찾으면 손익계산서의 표준 영업이익 줄(_OP_IDS, 0 아닌 첫 값).
+      - 순이익: 이름으로 못 찾거나 지배주주 몫 · 계속영업분이면 손익계산서의 표준 순이익 합계 줄(_NI_IDS).
       - 나머지: 첫 값(0이면 뒤의 실제값).
     amount_of(r) → 금액 또는 None. cols를 주면 그 컬럼만."""
-    picked, by_id, op_by_id, ins = {}, [], [], {}
+    picked, by_id, op_by_id, ni_by_id, ins = {}, [], [], [], {}
     for _, r in df.iterrows():
         acct = str(r.get("account_nm", "")).strip()
         col  = resolve_account(acct)
@@ -483,7 +496,8 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
                 ins[r.get("account_id")] = amt
         rev_id = col in (None, 'revenue') and r.get("account_id") in _REVENUE_IDS and is_pl
         op_id = col in (None, 'operating_profit') and r.get("account_id") in _OP_IDS and is_pl
-        if not col and not rev_id and not op_id:
+        ni_id = r.get("account_id") in _NI_IDS and is_pl
+        if not col and not rev_id and not op_id and not ni_id:
             continue
         amt = amount_of(r)
         if amt is None:
@@ -492,6 +506,8 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
             by_id.append((amt, acct))
         if op_id:
             op_by_id.append((amt, acct))
+        if ni_id:
+            ni_by_id.append((amt, acct))
         if not col or (cols is not None and col not in cols):
             continue
         if col not in picked:
@@ -505,14 +521,18 @@ def _pick_accounts(df, amount_of, cols=None) -> dict:
             # 기존에 0이 저장됐는데 뒤에 실제값(비-0)이 나오면 교체
             picked[col] = (amt, acct)
     if len(ins) == 2 and (cols is None or 'revenue' in cols) and (
-            'revenue' not in picked or _rev_rank(picked['revenue'][1]) == 999):
+            'revenue' not in picked or not picked['revenue'][0] or _rev_rank(picked['revenue'][1]) == 999):   # '영업수익 0' 줄만 남긴 보고서(한화생명 2023)
         picked['revenue'] = (sum(ins.values()), '보험영업수익+투자영업수익')
-    if 'revenue' not in picked and by_id and (cols is None or 'revenue' in cols):
+    if by_id and (cols is None or 'revenue' in cols) and (
+            'revenue' not in picked or _norm_acct(picked['revenue'][1]).startswith(_REV_PART)):
         picked['revenue'] = max(by_id, key=lambda t: abs(t[0]))
         log.debug(f"[매출 표준계정] {picked['revenue'][1]}")
     if 'operating_profit' not in picked and op_by_id and (cols is None or 'operating_profit' in cols):
         picked['operating_profit'] = next((t for t in op_by_id if t[0] != 0), op_by_id[0])
         log.debug(f"[영업이익 표준계정] {picked['operating_profit'][1]}")
+    if ni_by_id and (cols is None or 'net_income' in cols) and (
+            'net_income' not in picked or any(w in picked['net_income'][1] for w in _NI_PART)):
+        picked['net_income'] = next((t for t in ni_by_id if t[0] != 0), ni_by_id[0])
     return picked
 
 

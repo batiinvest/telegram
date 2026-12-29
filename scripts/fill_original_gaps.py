@@ -4,7 +4,11 @@
   --prior      전년 같은 분기 행이 없는 분기(대부분 새로 상장한 회사) → 그 보고서의 비교 칸(전기 같은 분기)으로 전년 손익 행을
                만들고, 그 분기의 전년 대비를 채운다. 이미 있는 금액은 건드리지 않는다.
   --recollect  매출이 비어 있거나(보험사 · 계정 이름을 못 읽던 때 받은 행) 분기 칸에 누적이 든 것으로 보이는 분기를
-               고친 수집기로 다시 받는다. 분기 차례대로(4분기·누적 분기는 앞 분기 값을 쓴다).
+               고친 수집기로 다시 받는다(종목은 아래 BLANK · YTD). 분기 차례대로(4분기·누적 분기는 앞 분기 값을 쓴다).
+
+  --wrong F    영업이익 · 순이익을 다른 줄에서 읽던 행(은행 · 증권 · 보험사의 '계속영업손익' 등, CF._NOT_OP)을 다시 받는다.
+               F = {"2026Q2": [종목코드, …]} — DART 주요 계정(fnlttMultiAcnt)과 저장값을 견줘 찾은 목록. 그 해 4분기와
+               보험사는 전부 함께 받는다. 바꾸기 전 행은 F.old.jsonl에 남긴다.
 
   --q4         연결을 사업보고서에서 처음 낸 해의 4분기 → 별도 연간 − 별도 누적으로 별도 4분기 행을 더한다.
   --growth     앞의 셋으로 새로 낼 수 있게 된 전년 대비·직전 분기 대비를 비어 있던 칸에만 채운다.
@@ -15,6 +19,7 @@ import os as _os
 import sys
 sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
+import json
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -39,7 +44,7 @@ def load(sb):
     with ThreadPoolExecutor(2) as ex:
         rows = [r for rs in ex.map(lambda y: fetch_all_pages(sb.table("financials").select(
             "id,corp_code,stock_code,corp_name,bsns_year,quarter,fs_div,is_cumulative,report_type," + ",".join(AMT + GROWTH))
-            .eq("bsns_year", y).order("id")), ("2022", "2023", "2024", "2025", "2026")) for r in rs]
+            .eq("bsns_year", y).order("id")), ("2021", "2022", "2023", "2024", "2025", "2026")) for r in rs]
     by = defaultdict(dict)
     for r in rows:
         if r["corp_code"] in act and not CF.is_reit(r["corp_name"]):
@@ -105,24 +110,68 @@ def growth(sb, by, do):
             list(ex.map(lambda u: safe_execute(sb.table("financials").update(u[1]).eq("id", u[0]), label="성장률"), up))
 
 
+# 매출이 비어 있는데 고친 수집기로는 읽히는(읽힐 수 있는) 종목. 은행 · 증권 · 카드 · 캐피탈은 DART에 순액만 적어 매출을 만들 수 없어 뺐다
+BLANK = ("000370 000400 000540 000810 001450 003690 005830 031210 032830 085620 088350 "        # 보험
+         "001290 276040 476080 486990 "                                                          # 상상인증권 · 스코넥 · M83 · 노타
+         "045660 052770 070300 136490 187660 214610 219750 261780 288330 299660 323990 347700 365270 378800 397030 "
+         "462350 476830 900250").split()
+# 분기 칸에 누적을 적은 보고서(원본 분기값과 대조해 확인) — (연도, 분기): 종목
+YTD = {("2021", "Q2"): ["004920"], ("2021", "Q3"): ["018310"], ("2022", "Q3"): ["134580"], ("2024", "Q2"): ["000210"],
+       ("2024", "Q3"): ["000210"], ("2025", "Q2"): ["388210"], ("2026", "Q2"): ["489460", "365330"]}
+
+
 def recollect(sb, by, do):
-    want = defaultdict(set)
+    want, corp = defaultdict(set), {}
     for c, v in by.items():
+        code = next(iter(v.values()))["stock_code"]
+        corp[code] = c
         for k, r in v.items():
-            if k < FIRST or r["report_type"] == CF.PRIOR_TYPE:
-                continue
-            rev = r["revenue"]
-            if rev is None:
+            if code in BLANK and k >= FIRST and r["revenue"] is None and r["report_type"] != CF.PRIOR_TYPE:
                 want[k].add(c)
-            elif k[1] in ("Q2", "Q3") and rev > 0:
-                near = [v.get(CF.get_prev_quarter(*k)), v.get((str(int(k[0]) - 1), k[1]))]
-                near = [x["revenue"] for x in near if x and (x["revenue"] or 0) > 0]
-                if near and all(rev > 1.55 * x for x in near):
-                    want[k].add(c)
+    for k, codes in YTD.items():
+        want[k] |= {corp[x] for x in codes if x in corp}
+    CF.OpenDartReader = lambda key: Dart()       # 분기마다 회사 목록을 새로 읽지 않게(서버에서 20초씩 걸린다)
     for k in sorted(want):
         print(k, len(want[k]), flush=True)
         if do:
             CF.run_by_corp_codes(sorted(want[k]), *k)
+
+
+def wrong(sb, by, do, path, part):
+    corp = {next(iter(v.values()))["stock_code"]: c for c, v in by.items()}
+    want = defaultdict(set)
+    for p, codes in json.load(open(path)).items():
+        for c in codes:
+            if c in corp:
+                want[(p[:4], p[4:])].add(corp[c])
+                if (p[:4], "Q4") in by[corp[c]]:
+                    want[(p[:4], "Q4")].add(corp[c])
+    for c in BLANK[:11]:                                 # 보험사
+        for k, r in by.get(corp.get(c), {}).items():
+            if k >= FIRST and r["report_type"] != CF.PRIOR_TYPE:
+                want[k].add(corp[c])
+    who = sorted({c for v in want.values() for c in v})
+    print("회사", len(who), "행", sum(map(len, want.values())), flush=True)
+    if do:
+        with open(f"{path}.{part[0]}.old.jsonl", "w", encoding="utf8") as f:
+            for i in range(0, len(who), 40):
+                for r in fetch_all_pages(sb.table("financials").select("*").in_("corp_code", who[i:i + 40]).order("id")):
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    t = time.time()
+    for k in sorted(want):
+        cs, d = sorted(want[k])[part[0]::part[1]], Dart()
+        print(k, len(cs), f"{time.time() - t:.0f}초", flush=True)
+        if not do or not cs:
+            continue
+
+        def ahead(c):                                    # 보고서를 나란히 받아 두고 저장은 평소 길로
+            for fs in ("CFS", "OFS"):
+                if len(d.finstate_all(c, k[0], CF.QUARTER_REPORT[k[1]][0], fs)):
+                    return k[1] == "Q4" and d.finstate_all(c, k[0], "11014", fs)
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(ahead, cs))
+        CF.OpenDartReader = lambda key: d
+        CF.run_by_corp_codes(cs, *k)
 
 
 if __name__ == "__main__":
@@ -134,6 +183,8 @@ if __name__ == "__main__":
         prior(s, data, do, pt)
     elif "--q4" in args:
         first_consolidated_q4(s, data, do)
+    elif "--wrong" in args:
+        wrong(s, data, do, args[args.index("--wrong") + 1], pt)
     elif "--growth" in args:
         growth(s, data, do)
     else:
