@@ -269,6 +269,9 @@ def test_net_income_is_the_total_line():
     assert _pick(_df([part, _acc(NI, '반기의 순이익', 100)]))['net_income'] == 100      # 지배주주 몫보다 합계
     assert _pick(_df([_acc('y', '당기순이익', 80), part, _acc(NI, '합계', 100)]))['net_income'] == 80   # 이름이 분명하면 그대로
     assert _pick(_df([part]))['net_income'] == 90                                       # 합계 줄이 없으면 있는 것
+    assert _pick(_df([_acc('z', '계속기업당기순이익', 95), _acc(NI, '당기순이익(손실)', 100)]))['net_income'] == 100   # 세중 2024 1분기
+    # 뉴인텍 2024 1분기: 손익계산서 이름이 '분기분손실'(오타)이라 현금흐름표의 조정 줄을 읽던 것
+    assert _pick(_df([_acc(NI, '분기분손실', -8), _acc('w', '분기순이익조정을 위한 가감', 19, sj='CF')]))['net_income'] == -8
     assert _pick(_df([_acc(NI, '순이익', 100, sj='CF')])).get('net_income') is None     # 현금흐름표의 순이익은 쓰지 않음
 
 
