@@ -216,7 +216,7 @@ def fetch(tickers, start, now_utc=None, adjusted=True):
     ny = (now_utc or datetime.now(timezone.utc)).astimezone(ZoneInfo('America/New_York'))
     end = ny.date() if (ny.hour, ny.minute) >= (16, 15) else ny.date() - timedelta(days=1)
     d = d.loc[:pd.Timestamp(end)].dropna(how='all')
-    miss = [t for t in tickers if t not in d or d[t].notna().sum() < 100]
+    miss = [t for t in tickers if t not in d or d[t].notna().sum() < min(100, len(d) / 2)]      # 며칠만 받을 때(투자노트)는 그 절반
     if miss:
         log.warning(f'[시장점검] 야후 일봉이 비는 종목: {miss}')
     return d.sort_index()

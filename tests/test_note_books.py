@@ -58,3 +58,18 @@ def test_ready_only_forgives_a_missing_table():
 
 def test_yahoo_symbol():
     assert N.yahoo('BRK/B') == 'BRK-B' and N.yahoo('NVDA') == 'NVDA'
+
+
+def test_fetch_short_range_does_not_warn(monkeypatch, caplog):
+    import datetime as dt
+    import sys
+    import types
+    import pandas as pd
+    import collect_market_check as M
+    ix = pd.bdate_range('2026-12-17', '2026-12-28')
+    raw = pd.DataFrame({('Close', 'SPY'): range(len(ix)), ('Close', 'GONE'): [1.0] + [None] * (len(ix) - 1)}, index=ix, dtype=float)
+    monkeypatch.setitem(sys.modules, 'yfinance', types.SimpleNamespace(download=lambda *a, **k: raw))
+    warned = []
+    monkeypatch.setattr(M.log, 'warning', lambda m, *a: warned.append(m))
+    d = M.fetch(['SPY', 'GONE'], '2026-12-17', adjusted=False, now_utc=dt.datetime(2026, 12, 29, 12, tzinfo=dt.timezone.utc))
+    assert len(d) == len(ix) and len(warned) == 1 and 'GONE' in warned[0] and 'SPY' not in warned[0]
