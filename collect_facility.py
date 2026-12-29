@@ -94,7 +94,7 @@ def run(dry: bool = False, limit: int = MAX_NEW) -> dict:
         codes.update({c['corp_code']: c['code'] for c in
                       sb.table('companies').select('code,corp_code').in_('corp_code', corps[i:i + 150]).execute().data or []})
     read = 0
-    for r in reversed(want[-limit:]):                                  # 최근 것부터
+    for r in reversed(want[-limit:] if limit > 0 else []):                                  # 최근 것부터
         no, was = r['rcept_no'], docs.get(r['rcept_no']) or {}
         base = {'corp': r['corp_code'], 'code': codes.get(r['corp_code'], ''), 'name': r['corp_name'],
                 'day': f"{r['rcept_dt'][:4]}-{r['rcept_dt'][4:6]}-{r['rcept_dt'][6:8]}"}
@@ -109,7 +109,7 @@ def run(dry: bool = False, limit: int = MAX_NEW) -> dict:
         time.sleep(.3)
     p = {**build(docs), 'docs': docs, 'left': max(0, len(want) - limit), 'since': min((x['day'] for x in docs.values()), default='')}
     day = max((x['day'] for x in docs.values()), default='')
-    if not dry and docs and (read or not old):
+    if not dry and docs and (not old or p != old[0]['payload']):
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': day, 'payload': p, 'updated_at': datetime.now(timezone.utc).isoformat()},
                                on_conflict='kind,base_date', returning='minimal').execute()
         prune_snapshot(sb, TABLE, KIND, day)
