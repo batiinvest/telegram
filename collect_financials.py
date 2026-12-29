@@ -12,6 +12,7 @@ DART OpenAPI → Supabase financials 테이블 수집기
     토요일 새벽 2시 — 분기 보고서 제출 시즌에 자동 실행
 """
 
+import itertools
 import os
 import re
 import sys
@@ -270,7 +271,7 @@ ACCOUNT_PATTERNS = [
     (["부채총계"], ["자본"],                         "total_liabilities"),
     (["부채합계"], ["자본"],                         "total_liabilities"),
     # '부채및자본총계'(= 자산총계)를 자본총계로 읽지 않는다 — 자본 줄 이름이 '자본'인 회사(리노공업)는 총자본이
-    # 자산총계로 저장돼 있었다(2026-12-29). 그런 회사의 자본은 collect_one이 표준 계정으로 찾는다.
+    # 자산총계로 저장돼 있었다(2026-12-29). 그런 회사의 합계는 collect_one이 _bs_totals로 찾는다.
     (["자본총계"],                   ["부채"],                    "total_equity"),
     (["자본합계"],                   ["부채"],                    "total_equity"),
     (["이익잉여금"],                  ["처분"],                    "retained_earnings"),
@@ -570,6 +571,52 @@ def _std_total_equity(df) -> Optional[int]:
         if amt is not None:
             return amt
     return None
+
+
+# ── 재무상태표 세 합계 (2026-12-29) ──
+# 회사가 합계 줄을 '자산'·'총자산'·'부채계'·'자 본 총 계'·'분기말자본'으로 부르거나 표준 계정을 엉뚱한 줄에 달면
+# 이름만으로는 빈칸이 되거나 다른 줄(부채와자본총계·자본금)을 읽었다 — 2021~2026년 1,200여 행을
+# scripts/fix_bs_totals.py로 바로잡았다. 이제 표준 계정과 이름에서 후보를 모아 자산 = 부채 + 자본이 맞는 짝만 쓴다.
+_BS_TOTALS = {
+    "total_assets":      (("ifrs-full_Assets", "ifrs_Assets"), "자산"),
+    "total_liabilities": (("ifrs-full_Liabilities", "ifrs_Liabilities"), "부채"),
+    "total_equity":      (_EQ_IDS, "자본"),
+}
+_EQ_LIAB_IDS = ("ifrs-full_EquityAndLiabilities", "ifrs_EquityAndLiabilities")   # 부채와자본총계 = 자산총계
+
+
+def _totals_ok(t: dict) -> bool:
+    """세 합계가 모두 있고 자산 = 부채 + 자본인지 (반올림 차이만 허용)."""
+    a, l, e = (t.get(c) for c in _BS_TOTALS)
+    return None not in (a, l, e) and a > 0 and abs(a - l - e) <= max(2, a * 1e-5)
+
+
+def _bs_totals(df) -> dict:
+    """DART 재무상태표 → {total_assets, total_liabilities, total_equity}. 맞는 짝이 없으면 {}."""
+    if df is None or "sj_div" not in df.columns:
+        return {}
+    by_id, by_nm = ({c: [] for c in _BS_TOTALS} for _ in range(2))
+    both = []                          # 부채와자본총계
+    for _, r in df[df["sj_div"] == "BS"].iterrows():
+        amt = parse_amount(str(r.get("thstrm_amount", "")))
+        if amt is None:
+            continue
+        aid = str(r.get("account_id") or "")
+        nm = re.sub(r"\([^)]*\)$", "", _norm_acct(str(r.get("account_nm") or "")))   # '부채총계(A)' → '부채총계'
+        for c, (ids, w) in _BS_TOTALS.items():
+            if aid in ids:
+                by_id[c].append(amt)
+            elif nm in (w, w + "총계", w + "합계", w + "총액", w + "계", "총" + w):
+                by_nm[c].append(amt)
+        if aid in _EQ_LIAB_IDS:
+            both.append(amt)
+    if not by_id["total_assets"] + by_nm["total_assets"]:   # 자산총계 칸이 빈 보고서(서부T&D 2024 3분기)만 — 두 줄이 다르면 어느 쪽이 틀렸는지 모른다
+        by_id["total_assets"] = both
+    for v in itertools.product(*(by_id[c] + by_nm[c] for c in _BS_TOTALS)):
+        t = dict(zip(_BS_TOTALS, v))
+        if _totals_ok(t):
+            return t
+    return {}
 
 
 def _pick_parent_equity(df, fs_div: str) -> dict:
@@ -1292,7 +1339,9 @@ def collect_one(dart, corp_code: str, stock_code: str, corp_name: str,
         for col, (amt, _) in picked.items():
             row[col] = amt
         _abs_expenses(row)
-        if row.get("total_equity") is None:   # 이름이 '분기말자본'·'자본'이라 못 알아본 곳(코오롱글로벌·조광페인트) — 표준 계정으로
+        if not _totals_ok(row):               # 합계 줄 이름이 달라 비었거나 다른 줄을 읽은 곳(휴온스 '자산계'·웅진 '분기말')
+            row.update(_bs_totals(df))
+        if row.get("total_equity") is None:   # 보고서의 세 합계가 서로 안 맞는 곳 — 자본만이라도 표준 계정으로
             row["total_equity"] = _std_total_equity(df)
         if _cash_cols_ok():   # 현금 버티기 칸 — 재무상태표 기말값이라 4분기 변환·누적 처리 대상 아님
             row.update(_pick_cash(df))
