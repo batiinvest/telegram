@@ -78,8 +78,8 @@ def _has_schema(sb) -> bool:
         return False
 
 
-def fetch_fred(code: str, tries: int = 3):
-    """FRED 한 계열 → pandas Series(날짜 색인). 빈 값('.')은 NaN.
+def fetch_fred(code: str, tries: int = 3, start: str | None = None):
+    """FRED 한 계열 → pandas Series(날짜 색인). 빈 값('.')은 NaN. start를 안 주면 START_DATE부터.
 
     공식 API(.env FRED_API_KEY)를 먼저 쓴다 — 2026-12-19부터 fredgraph.csv가 이 서버
     IP에서 Akamai 엣지 차단(403 Access Denied)이라 UA를 바꿔도 못 받는다. 같은 호스트의
@@ -92,13 +92,13 @@ def fetch_fred(code: str, tries: int = 3):
     import requests
 
     key = os.environ.get('FRED_API_KEY')
-    err = None
+    start, err = start or START_DATE, None
     for i in range(tries):
         try:
             if key:
                 r = requests.get(FRED_API, timeout=30,
                                  params={'series_id': code, 'api_key': key, 'file_type': 'json',
-                                         'observation_start': START_DATE})
+                                         'observation_start': start})
                 r.raise_for_status()
                 obs = r.json().get('observations') or []
                 if not obs:
@@ -106,14 +106,14 @@ def fetch_fred(code: str, tries: int = 3):
                 s = pd.Series(pd.to_numeric([o.get('value') for o in obs], errors='coerce'),
                               index=pd.to_datetime([o['date'] for o in obs]), name=code)
             else:
-                r = requests.get(FRED_CSV, params={'id': code, 'cosd': START_DATE}, timeout=30)
+                r = requests.get(FRED_CSV, params={'id': code, 'cosd': start}, timeout=30)
                 r.raise_for_status()
                 d = pd.read_csv(io.StringIO(r.text), na_values='.')
                 if d.shape[1] < 2 or d.empty:
                     raise ValueError(f'응답 형식이 다릅니다: {r.text[:80]!r}')
                 s = pd.Series(pd.to_numeric(d.iloc[:, 1], errors='coerce').values,
                               index=pd.to_datetime(d.iloc[:, 0]), name=code)
-            return s[s.index >= pd.Timestamp(START_DATE)].sort_index()
+            return s[s.index >= pd.Timestamp(start)].sort_index()
         except Exception as e:
             err = e
             time.sleep(1.5 * (i + 1))

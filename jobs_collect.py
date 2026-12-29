@@ -6,6 +6,7 @@ run_all.py 물리 분할 (2026-07): 재무·시장·수급·신고가·공매도
 """
 import os
 import json
+import importlib
 import time
 import logging
 import datetime
@@ -1332,7 +1333,8 @@ def job_us_flow():
 
     야후 일봉 2년과 유통주식수로 계산한다(약 1분 30초). 한국 휴장일에도 돈다. 같은 기준일은 덮어쓰고 지난 줄은 5일만 남긴다.
     종목 목록은 7일, 주식수는 30일마다 다시 받는다. 미국 휴장일(평일)엔 건너뛴다 — 새 봉이 없어 결과가 같다.
-    이어서 같은 시세로 '미국 종목 순위' 네 표(kind='us_rank')를 낸다 — SPY · 나스닥100 수정 종가 · 업종 ETF만 더 받는다(약 40초)."""
+    이어서 같은 시세로 '미국 종목 순위' 네 표(kind='us_rank')를 낸다 — SPY · 나스닥100 수정 종가 · 업종 ETF만 더 받는다(약 40초).
+    그다음 자산배분 전략(kind='alloc') · 시장 점검(kind='mcheck')도 잇는다."""
     try:
         logging.info("🫧 [미국압력] collect_us_flow 실행 시작")
         import collect_us_flow
@@ -1349,6 +1351,13 @@ def job_us_flow():
     except Exception as e:
         logging.error(f"❌ [미국순위] 오류: {e}")
         mark_failed(e)
+    for label, name in (('자산배분', 'collect_alloc'), ('시장점검', 'collect_market_check')):      # 같은 시세로 — ETF · 지수만 더 받는다(약 40초)
+        try:
+            k = importlib.import_module(name).run(px=r['px'], universe=r['universe'])
+            logging.info(f"=== [{label}] 완료: {k['date']} ===")
+        except Exception as e:
+            logging.error(f"❌ [{label}] 오류: {e}")
+            mark_failed(e)
 
 
 @_job()
@@ -1360,6 +1369,13 @@ def job_cycle():
         logging.info(f"=== [경기계절] 완료: 경기선행지수 {r['cli']} · 계절성 {r['season']} ===")
     except Exception as e:
         logging.error(f"❌ [경기계절] 오류: {e}")
+        mark_failed(e)
+    try:                                                       # 미국 대통령 임기 · 반도체 사이클 · 생산자 물가(kind='cycle_us', 약 15초)
+        import collect_cycle_us
+        k = collect_cycle_us.run()
+        logging.info(f"=== [경기미국] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [경기미국] 오류: {e}")
         mark_failed(e)
 
 
