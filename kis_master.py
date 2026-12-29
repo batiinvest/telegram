@@ -16,7 +16,7 @@ KRX 정보데이터시스템이 회원 정보를 없애 로그인이 막혔다(2
   기준가(다음 거래일 기준 = 마지막 종가) 코스피 41~49 — ETF 가격에만 쓴다
   상장일(YYYYMMDD) 코스피 105 · 코스닥 100 — 코넥스에서 옮겨 온 종목은 코스닥에 오른 날이다
 
-미국 — 거래소마다 탭으로 나뉜 24칸: 4 기호 · 6 한글 이름 · 7 영문 이름 · 8 종류(2 주식 · 3 ETF) · 12 기준가(마지막 종가)
+미국 — 거래소마다 탭으로 나뉜 24칸: 4 기호 · 6 한글 이름 · 7 영문 이름 · 8 종류(2 주식 · 3 ETF)
 """
 import io
 import logging
@@ -81,17 +81,12 @@ def load(tries: int = 3) -> dict:
 
 
 def parse_us(text: str) -> list:
-    """미국 한 거래소 파일 → [[기호, 이름, 마지막 종가, 1(ETF) · 0(주식)]]."""
+    """미국 한 거래소 파일 → [[기호, 이름]] (주식 · ETF만)."""
     out = []
     for row in text.splitlines():
         f = row.split('\t')
-        if len(f) < 13 or f[8] not in ('2', '3') or not f[4].strip():
-            continue
-        try:
-            price = float(f[12]) or None
-        except ValueError:
-            price = None
-        out.append([f[4].strip(), f[6].strip() or f[7].strip(), price, int(f[8] == '3')])
+        if len(f) > 8 and f[8] in ('2', '3') and f[4].strip():
+            out.append([f[4].strip(), f[6].strip() or f[7].strip()])
     return out
 
 
