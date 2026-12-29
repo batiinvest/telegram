@@ -48,6 +48,36 @@ def test_no_items_no_write():
     assert N.irp_prices(db) == {} and db.wrote == []
 
 
+class KrDB(DB):
+    """국내 표 — market_data엔 005930만 있다."""
+    in_ = DB.select
+
+    def execute(self):
+        return type('R', (), {'data': {'market_data': [{'base_date': '2026-12-29', 'stock_code': '005930', 'price': 90000}], 'watchlist': self.items}.get(self.t, [])})
+
+
+def _kr_run(monkeypatch, prices, items):
+    import collect_portfolio_nav as P
+    db = KrDB(items)
+    monkeypatch.setattr(P, 'get_supabase_client', lambda: db)
+    monkeypatch.setattr(P, '_kis_close', prices.get)
+    return P.run(), db.wrote
+
+
+def test_kr_writes_only_prices_of_unlisted_codes(monkeypatch):
+    # 순자산 · 현금 · 좌수 · 기준가는 사람이 적는다 — 어떤 칸도 만들어 적지 않는다
+    r, wrote = _kr_run(monkeypatch, {'114800': 1268.0, '494310': 28785.0}, [{'stock_code': '005930', 'quantity': 3}, {'stock_code': '494310', 'quantity': 50}])
+    assert r == {'date': '2026-12-29', 'prices': 2}
+    (t, row), = wrote
+    row.pop('updated_at')
+    assert t == 'portfolio_nav' and row == {'base_date': '2026-12-29', 'detail': {'114800': [0, 1268.0], '494310': [50, 28785.0]}}
+
+
+def test_kr_no_price_no_write(monkeypatch):
+    r, wrote = _kr_run(monkeypatch, {}, [])
+    assert r == {'date': '2026-12-29', 'prices': 0} and wrote == []
+
+
 def test_us_never_writes_a_price(monkeypatch):
     db = DB([{'code': 'NVDA', 'quantity': 1}])
     monkeypatch.setattr(N, 'get_supabase_client', lambda: db)

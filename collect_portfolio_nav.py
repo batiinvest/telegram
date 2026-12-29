@@ -1,15 +1,12 @@
 """
 collect_portfolio_nav.py
 ────────────────────────
-투자노트(원본 포트폴리오 표) 일별 순자산·기준가 → portfolio_nav  (평일 16:30)
+투자노트 국내 표의 시세 없는 종목(헤지 ETF 등) 현재가 → portfolio_nav.detail  (평일 16:30)
 
-[원본] 태린이아빠 「포트폴리오 관리샘플」 국장 시트 — 원본좌수 1억, 기준가 = 순자산 ÷ 좌수 × 1000.
-  원본은 수식상 순자산 = 원본좌수라 사람이 순자산을 고칠 때만 기준가가 움직인다.
-  앱은 순자산을 자동으로 계산한다(10-04 사용자 결정):
-    순자산 = Σ(현보유 × 종가) + 현금   — 현보유 = watchlist.quantity, 현금 = app_config portfolio_cash
-    좌수   = Σ portfolio_flows.units    — 입출금 때 화면이 그때 기준가로 좌수를 늘리고 줄여 기록
-  종가: market_data(정규장 마감 수집 15:45). 거기 없는 종목(인버스·레버리지 ETF 등 헤지 칸)은 KIS 현재가
-  (장 마감 뒤라 종가)로 받아 detail에 함께 저장 — 화면은 시세가 없는 종목 가격을 여기서 읽는다.
+[원본] 태린이아빠 「포트폴리오 관리샘플」 국장 시트 — 원본좌수와 순자산은 사람이 적고, 기준가 = 순자산 ÷ 좌수 × 1000은 화면이 센다.
+  🔴 12-29 사용자 결정 "똑같이 바꾸기": 순자산 · 현금 · 좌수 · 기준가를 여기서 자동으로 만들어 적지 말 것(10-04 방식은 끝).
+  상장 종목 현재가는 화면이 market_data에서 읽는다. 거기 없는 종목(원본 11~13행의 헤지 ETF 셋과 표에 넣은 다른 ETF)만
+  KIS 현재가(장 마감 뒤라 종가)로 받아 detail = {코드: [현보유, 종가]}로 남긴다.
 
 실행:  python3 collect_portfolio_nav.py
 """
@@ -35,62 +32,34 @@ def _kis_close(code: str):
     return p or None
 
 
-def _has_schema(sb) -> bool:
-    try:
-        sb.table('portfolio_nav').select('base_date').limit(1).execute()
-        sb.table('portfolio_flows').select('id').limit(1).execute()
-        sb.table('watchlist').select('hedge').limit(1).execute()
-        return True
-    except Exception:
-        return False
+HEDGE = ('251340', '114800', '494310')     # 원본 11~13행 — 화면 js/watchlist.js WL_HEDGE와 같게
 
 
 def run() -> dict:
     sb = get_supabase_client()
-    if not _has_schema(sb):
-        log.warning('[기준가] sql/portfolio_book.sql 미실행 — 건너뜀')
-        return {}
     latest = sb.table('market_data').select('base_date').order('base_date', desc=True).limit(1).execute().data
     day = latest[0]['base_date'] if latest else (datetime.now(timezone.utc) + timedelta(hours=9)).date().isoformat()
-
-    rows = [r for r in fetch_all_pages(sb.table('watchlist').select('stock_code,corp_name,quantity').order('id'))
-            if (r.get('quantity') or 0) > 0]
-    codes = sorted({r['stock_code'] for r in rows})
-    close = {}
-    if codes:
-        for r in sb.table('market_data').select('stock_code,price').eq('base_date', day).in_('stock_code', codes).execute().data:
-            if r.get('price'):
-                close[r['stock_code']] = float(r['price'])
+    qty = {c: 0 for c in HEDGE}
+    for r in fetch_all_pages(sb.table('watchlist').select('stock_code,quantity').order('id')):
+        qty[r['stock_code']] = qty.get(r['stock_code'], 0) + int(r.get('quantity') or 0)
+    codes = sorted(qty)
+    have = {r['stock_code'] for r in sb.table('market_data').select('stock_code,price').eq('base_date', day).in_('stock_code', codes).execute().data
+            if r.get('price')}
+    detail = {}
     for c in codes:
-        if c not in close:                 # ETF 등 — KIS 현재가(장 마감 뒤 = 종가)
-            p = _kis_close(c)
-            if p:
-                close[c] = p
-            else:
-                log.warning(f'[기준가] {c} 가격 없음 — 평가액에서 빠짐')
-
-    qty = {}
-    for r in rows:
-        qty[r['stock_code']] = qty.get(r['stock_code'], 0) + int(r['quantity'])
-    stock_value = sum(q * close[c] for c, q in qty.items() if c in close)
-    cfg = sb.table('app_config').select('value').eq('key', 'portfolio_cash').limit(1).execute().data
-    try:
-        cash = float(cfg[0]['value']) if cfg else 0.0
-    except (TypeError, ValueError):
-        cash = 0.0
-    units = sum(float(f['units'] or 0) for f in
-                fetch_all_pages(sb.table('portfolio_flows').select('units,flow_date').lte('flow_date', day).order('id')))
-    nav = stock_value + cash
-    price = nav / units * 1000 if units > 0 else None
-    sb.table('portfolio_nav').upsert({
-        'base_date': day, 'stock_value': round(stock_value), 'cash': round(cash), 'nav': round(nav),
-        'units': units, 'price': round(price, 4) if price is not None else None,
-        'detail': {c: [q, close.get(c)] for c, q in qty.items()},
-        'updated_at': datetime.now(timezone.utc).isoformat(),
-    }, on_conflict='base_date').execute()
-    log.info(f'[기준가] {day} 순자산 {nav:,.0f} (주식 {stock_value:,.0f} + 현금 {cash:,.0f}) · 좌수 {units:,.0f}'
-             f" · 기준가 {price:,.2f}" if price is not None else f'[기준가] {day} 순자산 {nav:,.0f} · 좌수 없음(입금 기록 전)')
-    return {'date': day, 'nav': nav, 'price': price}
+        if c in have:
+            continue
+        p = _kis_close(c)
+        if p:
+            detail[c] = [qty[c], p]
+        else:
+            log.warning(f'[투자노트] {c} 가격 없음 — 화면은 앞날 값을 씁니다')
+    if not detail:                         # 하나도 못 받은 날은 적지 않는다 — 화면이 앞날 줄을 읽게
+        return {'date': day, 'prices': 0}
+    sb.table('portfolio_nav').upsert({'base_date': day, 'detail': detail, 'updated_at': datetime.now(timezone.utc).isoformat()},
+                                     on_conflict='base_date').execute()
+    log.info(f'[투자노트] {day} 시세 없는 종목 현재가 {len(detail)}개')
+    return {'date': day, 'prices': len(detail)}
 
 
 if __name__ == '__main__':

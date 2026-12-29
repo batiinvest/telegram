@@ -1616,15 +1616,15 @@ def job_kr_ktb_yields():
 
 @_job(holiday=True)
 def job_portfolio_nav():
-    """평일 16:30 — 투자노트(원본 포트폴리오 표) 순자산·기준가 일별 기록. 정규장 종가(15:45 수집) 뒤.
-    순자산 = Σ(현보유 × 종가) + 현금, 기준가 = 순자산 ÷ 좌수 × 1000 (collect_portfolio_nav.py)."""
+    """평일 16:30 — 투자노트 국내 표의 헤지 ETF 등 시세 없는 종목 현재가(collect_portfolio_nav.py). 정규장 종가(15:45 수집) 뒤.
+    순자산 · 기준가는 원본처럼 사람이 적는다 — 여기서 만들지 않는다(12-29 사용자 결정)."""
     try:
-        logging.info("📒 [기준가] collect_portfolio_nav 실행 시작")
+        logging.info("📒 [투자노트] collect_portfolio_nav 실행 시작")
         import collect_portfolio_nav
         r = collect_portfolio_nav.run()
-        logging.info(f"=== [기준가] 완료: {r.get('date')} 기준가 {r.get('price')} ===")
+        logging.info(f"=== [투자노트] 완료: {r.get('date')} 시세 없는 종목 현재가 {r.get('prices')}개 ===")
     except Exception as e:
-        logging.error(f"❌ [기준가] 오류: {e}")
+        logging.error(f"❌ [투자노트] 오류: {e}")
         mark_failed(e)
     _note_book('irp')
 
