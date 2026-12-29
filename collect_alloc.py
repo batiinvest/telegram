@@ -15,10 +15,9 @@
     · irp는 고정 30 + 변동 65 = 95 → 남는 5를 가장 큰 종목에 더한다.
   검토 기록: 12-24(자산배분 네 묶음).
 
-[신호 날짜] 월말 종가로 정해 다음 달 내내 든다. hist = 최근 12달(끝난 달)과 이번 달, now = 마지막 종가로 다시 셈한 것(달이 끝나기 전엔 바뀔 수 있다).
-[수익] ret = 신호가 난 월말 종가 → 다음 월말 종가(배당 반영, 비용 · 세금 없음). 원본 가속 · 변형 듀얼 · mix2 코드는 '신호가 난 그달'의 수익을 붙여
-  성과가 부풀려져 있어, 성과만은 신호 '다음 달'로 적는다. 고르는 종목은 원본과 같다.
-  top2는 지금 구성 종목으로 지난달을 되짚으면 결과가 좋게 나오므로 지난 기록을 내지 않는다.
+[담을 것] cur = 지난달 마지막 종가로 정한 이번 달 것, now = 마지막 종가로 다시 셈한 것(달이 끝나기 전엔 바뀔 수 있다) — 원본 '추천' 코드.
+[지난 성과] bt = 원본 '테스트' 코드의 표 · 연평균 성장률 · 최대 낙폭 그대로 — alloc_backtest.py. 12-29 저녁까지는 우리가 고친 셈
+  (모두 신호 다음 달 수익, 최근 12달, S&P500 · 코스피200과 견줌, top2는 지난 기록 없음)이었다가 사용자 결정 "원본처럼 바꾸기"로 바꿨다.
 
 실행: python3 collect_alloc.py [--dry] [--dump 경로]
 """
@@ -38,7 +37,7 @@ from logger_config import get_logger
 log = get_logger(__name__)
 
 TABLE, KIND, KEEP_DAYS = 'market_snapshot', 'alloc', 10
-YEARS, HIST = 3, 12
+YEARS = 11                                                     # 지난 성과 10년 + 앞뒤 여유
 CASH = 'CASH'
 
 HAA = ['SPY', 'IWM', 'VEA', 'VWO', 'VNQ', 'DBC', 'IEF', 'TLT', 'TIP', 'BIL', 'HYG', 'LQD', 'EMB', 'BNDX', 'BWX']
@@ -80,7 +79,7 @@ KR_NAMES = {
     SHORT: 'KIWOOM 단기자금', '418660.KS': 'TIGER 미국나스닥100레버리지(합성)', '225040.KS': 'TIGER 미국S&P500레버리지(합성 H)', '241180.KS': 'TIGER 일본니케이225',
     '229200.KS': 'KODEX 코스닥150', '069500.KS': 'KODEX 200', '411060.KS': 'ACE KRX금현물', '448290.KS': 'TIGER 미국S&P500(H)', '458730.KS': 'TIGER 미국배당다우존스',
     '101280.KS': 'KODEX 일본TOPIX100', '474800.KS': 'KIWOOM 미국원유에너지기업', '476760.KS': 'ACE 미국30년국채액티브', '302190.KS': 'TIGER 중장기국채',
-    '329750.KS': 'TIGER 미국달러단기채권액티브', '214980.KS': 'KODEX 단기채권PLUS'}
+    '329750.KS': 'TIGER 미국달러단기채권액티브', '214980.KS': 'KODEX 단기채권PLUS', '360750.KS': 'TIGER 미국S&P500'}
 
 
 # ── 셈 ───────────────────────────────────────────────────────────────────
@@ -238,51 +237,38 @@ def pack(w: dict) -> list:
     return [[t, round(float(v), 1)] for t, v in sorted(w.items(), key=lambda x: -x[1])]
 
 
-def gain(px, w: dict, d0, d1):
-    """d0 종가에 담아 d1 종가까지 — 가진 종목 가운데 하나라도 값이 없으면 None."""
-    f = px.ffill()
-    a, b = f.loc[:d0].iloc[-1], f.loc[:d1].iloc[-1]
-    if any(t != CASH and not (a.get(t) == a.get(t) and a.get(t) and b.get(t) == b.get(t)) for t in w):
-        return None
-    return round(float(sum(0 if t == CASH else (b[t] / a[t] - 1) * v for t, v in w.items())), 2)
-
-
 def compute(us, kr, raw) -> dict:
     """us · kr: 배당 반영 종가(날짜 × 티커, kr에는 TIP · QQQ도) · raw: QQQ · TIP 등 그냥 종가."""
     import pandas as pd
 
+    import alloc_backtest as B
+
     asof = {'us': us['SPY'].dropna().index[-1], 'kr': kr['069500.KS'].dropna().index[-1]}
+    past = {'haa': lambda: B.haa(us, HAA, HAA_SAFE), 'srs': lambda: B.srs(us, SRS), 'acc': lambda: B.acc(us, 'acc', ['SPY', 'SCZ'], ['TLT', 'TIP']),
+            'dual': lambda: B.dual(us, 'dual', ['SPY', 'EFA'], DUAL_SAFE, 'BIL'), 'mix2': lambda: B.mix2(us, MIX2, MIX2_SAFE, MIX2_FIX),
+            'mix3': lambda: B.mix3(us, MIX3_FIX), 'haa_kr': lambda: B.haa_kr(kr, HAA_KR, HAA_KR_SAFE, SHORT),
+            'acc_kr': lambda: B.acc(kr, 'acc_kr', DUAL_KR, ACC_KR_SAFE), 'dual_kr': lambda: B.dual(kr, 'dual_kr', DUAL_KR, DUAL_KR_SAFE, '214980.KS'),
+            'mix_kr': lambda: B.fixed_kr(kr, 'mix_kr', MIX_KR, HAA_KR_SAFE, MIX_KR_FIX, SHORT, whole),
+            'irp': lambda: B.fixed_kr(kr, 'irp', B.IRP, IRP_SAFE, B.IRP_FIX, SHORT, whole, ('TIP', 'QQQ'))}
     out = []
     for sid, grp, fn in STRATS:
         px = us if grp == 'us' else kr
-        end = asof[grp]
-        first = pd.Timestamp(end.year, end.month, 1)
-        ends = [first - pd.DateOffset(months=k) - pd.Timedelta(days=1) for k in range(HIST, -1, -1)]
-        hist = []
-        for i, d in enumerate(ends):
-            on, w = fn(px.loc[:d])
-            to = ends[i + 1] if i + 1 < len(ends) else end
-            hist.append({'m': (d + pd.Timedelta(days=1)).strftime('%Y-%m'), 'on': bool(on), 'w': pack(w), 'ret': gain(px, w, d, to)})
-        on, w = fn(px)
-        out.append({'id': sid, 'g': grp, 'hist': hist, 'now': {'on': bool(on), 'w': pack(w)}})
-    first = pd.Timestamp(asof['us'].year, asof['us'].month, 1)
-    bench = {}
-    for grp, t in (('us', 'SPY'), ('kr', '069500.KS')):
-        px, end = (us if grp == 'us' else kr)[[t]], asof[grp]
-        ends = [pd.Timestamp(end.year, end.month, 1) - pd.DateOffset(months=k) - pd.Timedelta(days=1) for k in range(HIST, -1, -1)] + [end]
-        bench[grp] = [gain(px, {t: 100}, a, b) for a, b in zip(ends, ends[1:])]
+        first = pd.Timestamp(asof[grp].year, asof[grp].month, 1)
+        cur, now = (dict(zip(('on', 'w'), (bool(on), pack(w)))) for on, w in (fn(px.loc[:first - pd.Timedelta(days=1)]), fn(px)))
+        out.append({'id': sid, 'g': grp, 'cur': {'m': first.strftime('%Y-%m'), **cur}, 'now': now, 'bt': past[sid]()})
     c = raw[['QQQ', 'TIP']].dropna()
     canary = {t: {**{k: round(float(c[t].iloc[-1] / c[t].iloc[-1 - n] - 1) * 100, 2) for k, n in (('m1', 21), ('m3', 63), ('m6', 126), ('m12', 252))}} for t in c}
     for v in canary.values():
         v['avg'] = round(sum(v[k] for k in ('m1', 'm3', 'm6', 'm12')) / 4, 2)
-    used = {t for s in out for h in (*s['hist'], s['now']) for t, _ in h['w']}
-    return {'us': asof['us'].strftime('%Y-%m-%d'), 'kr': asof['kr'].strftime('%Y-%m-%d'), 'canary': canary, 'strats': out, 'bench': bench,
+    used = {t for s in out for h in (s['cur'], s['now']) for t, _ in h['w']}
+    used |= {x if isinstance(x, str) else x[0] for s in out for r in s['bt']['rows'] for x in r[1]}
+    return {'us': asof['us'].strftime('%Y-%m-%d'), 'kr': asof['kr'].strftime('%Y-%m-%d'), 'canary': canary, 'strats': out,
             'names': {t: (US_NAMES.get(t) or KR_NAMES.get(t) or t) for t in sorted(used)}}
 
 
 # ── 받기 ─────────────────────────────────────────────────────────────────
 def fetch(tickers, now_utc=None):
-    """야후 일봉 3년 → (배당 반영 종가, 그냥 종가). 미국 장중 · 한국 장중의 오늘 봉은 버린다."""
+    """야후 일봉 11년 → (배당 반영 종가, 그냥 종가). 미국 장중 · 한국 장중의 오늘 봉은 버린다."""
     import pandas as pd
     import yfinance as yf
     from zoneinfo import ZoneInfo
@@ -337,6 +323,21 @@ def kr_names() -> dict:
         return dict(KR_NAMES)
 
 
+def top2_past(old: dict, day: str, etf, tickers) -> dict | None:
+    """많이 오른 두 종목의 지난 10년. 같은 날 것이 이미 있으면 그대로 쓴다(종목 170개 10년 치라 1분쯤 걸린다). 못 받으면 앞 회차 것."""
+    import alloc_backtest as B
+
+    was = next((s.get('bt') for s in old.get('strats', []) if s['id'] == 'top2'), None)
+    if was and old.get('us') == day:
+        return was
+    try:
+        etf = B._since(etf.dropna(how='all'), 10)
+        return B.top2(etf, B.month_closes(tickers, etf.index[0].strftime('%Y-%m-%d'), datetime.now(timezone.utc)))
+    except Exception as e:
+        log.warning(f'[자산배분] 두 종목 10년 성과를 새로 내지 못해 앞 회차 것을 씀: {type(e).__name__}')
+        return was
+
+
 def run(dry: bool = False, px: dict | None = None, universe: list | None = None) -> dict:
     """px · universe: job_us_flow가 받은 종목 시세(있으면 다시 받지 않는다)."""
     import collect_us_flow
@@ -360,10 +361,11 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None)
     pool = [u[0] for u in universe if ('N' in u[4] or u[0] in sp100) and u[0] in px['Close']]
     t2 = top2(raw[TOP2_ETF].dropna(how='all'), px['Close'][pool])
     info = {u[0]: u[1] or u[2] for u in universe}
-    p['strats'].insert(6, {'id': 'top2', 'g': 'us', 'hist': [], 'now': {'on': t2['on'], 'w': t2['w']}, 'score': t2['score'], 'n': t2['n']})
+    bt = top2_past(old, p['us'], raw[TOP2_ETF], [u[0] for u in universe if 'N' in u[4] or u[0] in sp100])
+    p['strats'].insert(6, {'id': 'top2', 'g': 'us', 'cur': None, 'now': {'on': t2['on'], 'w': t2['w']}, 'score': t2['score'], 'n': t2['n'], 'bt': bt})
     kr = kr_names()
     p['names'] = {t: kr.get(t) or n for t, n in p['names'].items()}
-    p['names'].update({t: US_NAMES.get(t) or info.get(t) or t for t in [x[0] for x in t2['w']] + [x[0] for x in t2['score']]})
+    p['names'].update({t: US_NAMES.get(t) or info.get(t) or t for t in {*(x[0] for x in t2['w'] + t2['score']), *(t for r in (bt or {}).get('rows', []) for t in r[1])}})
     p['sp100'] = sp100
     day = max(p['us'], p['kr'])
     if not dry:

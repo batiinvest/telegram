@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import alloc_backtest as B
 import collect_alloc as A
 import collect_cycle_us as Y
 import collect_market_check as M
@@ -57,13 +58,81 @@ def test_srs_uses_the_ten_months_before_this_one():
     assert A.s_srs(px) == (False, {A.CASH: 100})
 
 
-def test_gain_is_after_the_signal():
-    ix = days(3)
-    px = pd.DataFrame({'a': [100, 110, 121.], 'b': [50, 50, 25.]}, index=ix)
-    assert A.gain(px, {'a': 50, 'b': 50}, ix[0], ix[2]) == pytest.approx(-14.5)
-    assert A.gain(px, {A.CASH: 100}, ix[0], ix[2]) == 0
-    px.loc[ix[0], 'a'] = np.nan
-    assert A.gain(px, {'a': 100}, ix[0], ix[2]) is None
+def noisy(ix, names, seed=3):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame(100 * np.exp(np.cumsum(rng.normal(.0002, .011, (len(ix), len(names))), axis=0)), index=ix, columns=list(names))
+
+
+def ends(px):
+    return px.groupby([px.index.year, px.index.month]).tail(1)
+
+
+def test_stats_like_the_original():
+    r = B.stats([['2025-01-31', [], -10.0], ['2025-02-28', [], 5.0], ['2025-03-31', [], None], ['2025-07-31', [], -20.0]])
+    c = .9 * 1.05 * .8
+    assert r['mdd'] == -20.0 and r['cagr'] == round((c ** (365.25 / 181) - 1) * 100, 2)     # 첫 달 −10%는 꼭대기 앞이라 낙폭이 아니다
+
+
+def test_same_month_strategies_book_the_month_of_the_signal():
+    ix = days(1300)
+    px = noisy(ix, ['SPY', 'SCZ', 'TLT', 'TIP'])
+    r, m = B.acc(px, 'acc', ['SPY', 'SCZ'], ['TLT', 'TIP']), ends(px)
+    assert r['same'] and len(r['rows']) == 36 and r['rows'][-1][0] == '2026-11-30'
+    for d, (t,), v in r['rows']:
+        i = m.index.get_loc(pd.Timestamp(d))
+        assert v == round((m[t].iloc[i] / m[t].iloc[i - 1] - 1) * 100, 2)                    # 고른 그달
+        assert (t in ('SPY', 'SCZ'), {t: 100}) == A._acc(px.loc[:d], ['SPY', 'SCZ'], ['TLT', 'TIP'])
+    px = noisy(ix, ['SPY', 'EFA', *A.DUAL_SAFE, 'BIL'], 5)
+    r, m = B.dual(px, 'dual', ['SPY', 'EFA'], A.DUAL_SAFE, 'BIL'), ends(px)
+    assert r['same'] and len(r['rows']) == 24
+    for d, names, v in r['rows']:
+        w = A._dual(px.loc[:d], ['SPY', 'EFA'], A.DUAL_SAFE, 'BIL')[1]
+        i = m.index.get_loc(pd.Timestamp(d))
+        assert set(names) == set(w) and v == pytest.approx(sum((m[t].iloc[i] / m[t].iloc[i - 1] - 1) * k for t, k in w.items()), abs=.006)
+
+
+def test_next_month_strategies_and_the_last_day_floor():
+    ix = days(2700)
+    px = noisy(ix, A.HAA)
+    r, m = B.haa(px, A.HAA, A.HAA_SAFE), px.resample('ME').last()
+    M = A.mom(m, (1, 3, 6, 12))
+    assert not r['same'] and len(r['rows']) == 107 and r['rows'][-1][0] == '2026-11-30'
+    for d, names, v, tip in r['rows']:
+        i = m.index.get_loc(pd.Timestamp(d)) - 1
+        row = M.iloc[i]
+        want = A.top(row, 4) if row['TIP'] > 0 else A.beat(row, A.HAA_SAFE, 3, M['BIL'].iloc[-1], 'BIL')
+        assert names == want and tip == round(row['TIP'] * 100, 2)
+        assert v == pytest.approx(sum(m[t].iloc[i + 1] / m[t].iloc[i] - 1 for t in names) / len(names) * 100, abs=.006)
+
+
+def test_mix2_leaves_out_what_the_original_did_not_download():
+    ix = days(2700)
+    px = noisy(ix, sorted({*A.MIX2, *A.MIX2_FIX}), 7)
+    r, m = B.mix2(px, A.MIX2, A.MIX2_SAFE, A.MIX2_FIX), px.resample('ME').last()
+    assert r['same'] and len(r['rows']) == 108
+    d, w, v = r['rows'][-1]
+    i = m.index.get_loc(pd.Timestamp(d))
+    assert sum(k for _, k in w) == pytest.approx(100, abs=.05) and {'SPY', 'GLD', 'PDBC'} <= {t for t, _ in w}
+    assert v == pytest.approx(sum((m[t].iloc[i] / m[t].iloc[i - 1] - 1) * k for t, k in w if t in A.MIX2), abs=.02)
+
+
+def test_kr_fixed_weights_are_whole():
+    ix = days(1300)
+    px = noisy(ix, sorted({*B.IRP, *A.IRP_SAFE, 'TIP', 'QQQ'}), 9)
+    r = B.fixed_kr(px, 'irp', B.IRP, A.IRP_SAFE, B.IRP_FIX, A.SHORT, A.whole, ('TIP', 'QQQ'))
+    assert len(r['rows']) == 23 and all(sum(k for _, k in w) == 100 and all(k == int(k) for _, k in w) for _, w, _ in r['rows'])
+    assert {len(set(t for t, _ in w) - set(B.IRP_FIX)) for _, w, _ in r['rows']} <= {0, 1, 2, 3, 4}
+
+
+def test_top2_past_lags_the_score_by_a_month():
+    ix = days(2600)
+    etf, st = noisy(ix, B.TOP2_ETF, 11), noisy(ix, ['A', 'B', 'C', 'D'], 13).resample('ME').last()
+    r = B.top2(etf, st)
+    assert len(r['rows']) == 12 and r['rows'][-1][0] == '2026-10' and r['line']['spy'][0] == 1 and len(r['line']['m']) == len(r['line']['v'])
+    sc = ((st / st.shift(12) - 1) * 4 + (st / st.shift(6) - 1) * 3 + (st / st.shift(3) - 1) * 2)
+    for m, names, _ in r['rows']:
+        best = sc.loc[:m].iloc[-2].nlargest(2).index.tolist()                                # 그달이 아니라 앞달 점수
+        assert names == [*best, 'SPY', 'IAU', 'BIL'] or names == ['PSQ', 'IAU', 'BIL', *best] or names == ['QQQ', 'SPY', 'IAU', 'BIL']
 
 
 def test_top2_weights_by_state():
