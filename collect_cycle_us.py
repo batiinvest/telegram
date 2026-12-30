@@ -5,6 +5,8 @@
         끝자리가 올해 · 내년과 같은 해의 평균도 낸다. 취임 해 = 1961, 1965 …
   semi  반도체 사이클 지수 = 50 + 10 × 표준점수 묶음, 석 달 평균, 20~80으로 자름. 표준점수는 지난 120달(최소 36달).
         재료(전년비): 미국 제조업 신규 주문 · 산업생산 · 필라델피아 반도체 · 구리, 거꾸로: 하이일드 스프레드(값 그대로) · 원달러.
+        원본은 재료를 한 표에 차례로 넣는다 → 날짜가 첫 재료 것으로 정해진다: 산업생산 · 하이일드는 신규 주문의 날짜(매달 1일)에,
+        구리 · 원달러 · 하이닉스는 필라델피아 반도체의 날짜에 있는 값만 남는다(together). 1일이 휴장이면 그달 하이일드는 비고, 신규 주문이 안 나온 달은 셋 다 빈다.
         ⚠ 하이일드 스프레드는 FRED가 최근 3년치만 준다 → 표준점수가 최근 몇 달만 나오고 그 앞은 나머지 재료로 비중을 다시 나눈다(원본 코드도 지금 돌리면 같다).
   ppi   업종 생산자 물가(FRED) — 최근 달과 앞 달의 변화. 원본 열 가지 가운데 승용차(PCU336111336111)는 FRED에서 없어져 뺀다.
 
@@ -65,6 +67,16 @@ def term(close) -> dict:
 
 
 # ── 반도체 사이클 ──────────────────────────────────────────────────────────
+def together(cols: dict):
+    """{이름: 날짜별 값} → 월말 표. 원본처럼 첫 재료의 날짜에 있는 값만 남긴 뒤 달마다 마지막 값."""
+    import pandas as pd
+
+    d = pd.DataFrame()
+    for k, s in cols.items():
+        d[k] = s                                               # 빈 표에 처음 넣은 것이 날짜를 정하고, 다음부터는 그 날짜에 맞춰진다
+    return d.resample('ME').last().sort_index()
+
+
 def semi(fred, px) -> dict:
     """fred: 월말 값(orders · indpro · hy) · px: 월말 값(sox · copper · krw · hynix)."""
     import pandas as pd
@@ -122,10 +134,12 @@ def run(dry: bool = False) -> dict:
             log.error(f'[경기미국] {key} 실패: {type(e).__name__} {str(e)[:160]}')
 
     def _semi():
-        import pandas as pd
-        f = pd.DataFrame({k: fetch_fred(c, start='2001-01-01').resample('ME').last() for k, c in (('orders', 'AMTMNO'), ('indpro', 'INDPRO'), ('hy', 'BAMLH0A0HYM2'))})
-        q = C.fetch(['^SOX', 'HG=F', 'KRW=X', '000660.KS'], '2001-01-01').rename(columns={'^SOX': 'sox', 'HG=F': 'copper', 'KRW=X': 'krw', '000660.KS': 'hynix'})
-        return semi(f, q.resample('ME').last())
+        f = {k: fetch_fred(c, start='2001-01-01') for k, c in (('orders', 'AMTMNO'), ('indpro', 'INDPRO'), ('hy', 'BAMLH0A0HYM2'))}
+        q = C.fetch(['^SOX', 'HG=F', 'KRW=X', '000660.KS'], '2001-01-01')
+        sox = q['^SOX'].dropna()
+        if len(sox) < 6000 or (q.index[-1] - sox.index[-1]).days > 7:                 # 야후가 가끔 2016년에서 끊어 준다 — 날짜 기준이라 끊기면 전부 틀린다
+            raise RuntimeError(f'필라델피아 반도체 지수가 {len(sox)}일치({sox.index[-1].date()}까지)만 왔습니다')
+        return semi(together(f), together({'sox': sox, 'copper': q['HG=F'].dropna(), 'krw': q['KRW=X'].dropna(), 'hynix': q['000660.KS'].dropna()}))
 
     def _ppi():
         got = {}

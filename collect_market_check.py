@@ -9,7 +9,7 @@
          0~1로 늘이는 기준이 받은 기간 전체의 최저 · 최고라 새 달이 들어오면 지난 값도 조금 바뀐다.
   semi   반도체 41종목의 힘 — 20 · 60 · 200일선 위 비율과 60일 수익 플러스 비율을 20 · 35 · 25 · 20으로 섞은 점수(5일 평균)와 단계.
   floor  바닥 확인 셋 — ① 열흘 평균 '오른 종목 비율'이 0.4 아래에서 0.615 위로 ② VIX 20 아래 ③ 하이일드 스프레드 3.5 아래.
-         원본은 여기에 손으로 넣는 선행 PER을 더 본다(무료 자료가 없어 뺐다).
+         선행 PER은 원본처럼 화면에서 손으로 넣는다. 원본의 창(어제까지 60일)은 코랩 시계가 뉴욕보다 빨라 한국 저녁에 돌리면 마지막 장까지 들어간다 → 마지막 장까지 60일로 둔다.
 
 [시세] 야후 일봉. 마지막으로 끝난 미국 장까지만 쓴다(한국 · 일본의 그다음 날 장중 값이 섞이지 않게).
 
@@ -40,7 +40,7 @@ SEMI = [('NVDA', '엔비디아'), ('AVGO', '브로드컴'), ('AMD', 'AMD'), ('TS
         ('STX', '씨게이트'), ('LITE', '루멘텀'), ('GLW', '코닝'), ('ALAB', '아스테라랩스'), ('005930.KS', '삼성전자'), ('000660.KS', 'SK하이닉스'),
         ('009150.KS', '삼성전기'), ('8035.T', '도쿄일렉트론'), ('6857.T', '어드반테스트'), ('6146.T', '디스코'), ('6920.T', '레이저텍'), ('7735.T', '스크린'),
         ('6526.T', '소시오넥스트'), ('6981.T', '무라타'), ('285A.T', '키옥시아'), ('UMC', 'UMC'), ('ASX', 'ASE'), ('HIMX', '하이맥스'), ('SIMO', '실리콘모션')]
-HEAT_SHOW, SEMI_SHOW, MONTHS_FROM = 756, 504, '2008-01'
+HEAT_SHOW, SEMI_SHOW, MONTHS_FROM = 756, 504, '2000-01'
 
 
 def _r(v, nd=2):
@@ -261,7 +261,7 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None)
         c = px['Close']
         pool = [u[0] for u in universe if ('N' in u[4] or u[0] in sp) and u[0] in c]
         hy = fetch_fred('BAMLH0A0HYM2').dropna()
-        return floor_check(c[pool].loc[c.index[-1] - timedelta(days=60):], float(us['^VIX'].dropna().iloc[-1]), (hy.index[-1].strftime('%Y-%m-%d'), float(hy.iloc[-1])),
+        return floor_check(c[pool].loc[c.index[-1] - timedelta(days=59):], float(us['^VIX'].dropna().iloc[-1]), (hy.index[-1].strftime('%Y-%m-%d'), float(hy.iloc[-1])),
                            float(us['^GSPC'].dropna().iloc[-1]))
     part('floor', _floor)
 

@@ -16,7 +16,9 @@ collect_us_flow.py — 미국 종목 '가격의 압력' 오실레이터(US Flow 
   주식수는 모든 날에 같은 값을 나누므로 오실레이터의 크기만 바꾸고 위치 · 방향 · 판정은 바꾸지 않는다 → 30일에 한 번만 다시 받는다.
 [종목] 원본은 그때그때 티커를 적는다(예시 7종목). 여기서는 원저자의 미국 상대강도 · 52주 신고가 코드가 쓰는 두 목록
   S&P500 ∪ 나스닥100(약 518종목, 예시 7종목 모두 포함). 구성 · 업종은 위키백과, 한글 이름은 한경(원저자 코드의 출처). 7일에 한 번 다시 받는다.
-[함께 담는 사실] 원저자 '생각하는 투자방법론'의 미장 조건에 있는 것만 — 52주 신고가(원본 코드 정의: 오늘 종가 = 최근 1년 최고 종가), 거래대금.
+[함께 담는 사실] 원저자 '생각하는 투자방법론'의 미장 조건에 있는 것만 — 52주 신고가, 거래대금.
+  신고가는 원본 코드 둘의 정의대로: 오늘 종가 = 최근 1년 최고 종가. 다만 S&P500 코드는 배당을 반영하지 않은 종가로, 나스닥100 코드는 반영한 종가로 본다.
+  hs = S&P500 목록에서 신고가, hn = 나스닥100 목록에서 신고가, nh = 둘 중 하나. 업종별 목록은 collect_us_high.py가 이어서 만든다.
 [야후가 하루를 빠뜨린 날] us_gap으로 그날 종가를 채워 다음 날 '전일 대비'를 맞춘다. 고가 · 저가 · 거래량은 알 수 없어 그날 자체는 뺀다.
 [저장] 하루 한 줄. payload.items = 표, payload.series[k] = 그래프(p 종가 · o 오실레이터 · q 위치 · e0 EMA3 첫 값, payload.dates와 뒤를 맞춤).
   한 줄이 1.5MB 안팎이라 화면은 payload->series->k 로 고른 종목 것만 받는다. 지난 줄은 5일만 남긴다.
@@ -125,6 +127,9 @@ def compute(px, universe, shares) -> dict:
             continue
         last, before = ok.iloc[-1], ok.iloc[-2]
         year = d['Close'][d.index > d.index[-1] - pd.DateOffset(years=1)]
+        adj = px['Adj'][t].reindex(year.index).dropna() if 'Adj' in px and t in px['Adj'] else year
+        hs = 'S' in idx and bool(np.isclose(last['Close'], year.max()))
+        hn = 'N' in idx and len(adj) > 0 and bool(np.isclose(adj.iloc[-1], adj.max()))
         prev = px['Prev'][t].get(d.index[-1], float('nan'))
         up = int(np.sign(last['Osc'] - before['Osc']))
         key = t.replace('-', '_')
@@ -133,7 +138,7 @@ def compute(px, universe, shares) -> dict:
             'c': _num(last['Close']), 'chg': _num((last['Close'] / prev - 1) * 100),
             'q': _num(last['Pct'], 1), 'q1': _num(before['Pct'], 1), 'q5': _num(ok['Pct'].iloc[-6], 1) if len(ok) > 5 else None,
             'o': _sig(last['Osc']), 'up': up, 'rev': bool(last['Pct'] <= EMPTY and up > 0),
-            'nh': bool(np.isclose(last['Close'], year.max())), 'h52': _num((last['Close'] / year.max() - 1) * 100, 1),
+            'nh': hs or hn, **({'hs': 1} if hs else {}), **({'hn': 1} if hn else {}), 'h52': _num((last['Close'] / year.max() - 1) * 100, 1),
             'dv': _num(last['Close'] * last['Volume'] / 1e6, 0), 'days': len(ok), 'd': ok.index[-1].date().isoformat(),
             **({} if sh else {'rel': 1}),
         })
@@ -189,20 +194,20 @@ def fetch_universe() -> list:
 
 
 def fetch_prices(tickers, now_utc=None) -> dict:
-    """야후 일봉 730일(분할만 반영) — {'High','Low','Close','Volume','Prev': 날짜 × 티커}. 미국 장중이면 오늘 봉은 버린다."""
+    """야후 일봉 730일(분할만 반영) — {'High','Low','Close','Volume','Prev','Adj'(배당도 반영한 종가): 날짜 × 티커}. 미국 장중이면 오늘 봉은 버린다."""
     import pandas as pd
     import yfinance as yf
 
     now = now_utc or datetime.now(timezone.utc)
     start = (now - timedelta(days=LOOKBACK_DAYS)).strftime('%Y-%m-%d')
-    cols = ('High', 'Low', 'Close', 'Volume')
+    cols = {'High': 'High', 'Low': 'Low', 'Close': 'Close', 'Volume': 'Volume', 'Adj': 'Adj Close'}
     parts = {c: [] for c in cols}
     for i in range(0, len(tickers), CHUNK):
         raw = yf.download(tickers[i:i + CHUNK], start=start, interval='1d', auto_adjust=False, progress=False, threads=False, group_by='column')
         if raw is None or raw.empty:
             continue
         for c in cols:
-            parts[c].append(raw[c].dropna(axis=1, how='all'))
+            parts[c].append(raw[cols[c]].dropna(axis=1, how='all'))
     if not parts['Close']:
         raise RuntimeError('야후 일봉을 받지 못했습니다')
     px = {}

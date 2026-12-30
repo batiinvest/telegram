@@ -21,6 +21,16 @@
   2024-08-05 유사도     엔 4주 · 미 2Y 4주 · VIX(15 초과분) · 닛케이 5일 · Sahm의 스트레스를 당시 값으로 나눠(0~1)
                         가중합(0.30 · 0.25 · 0.20 · 0.15 · 0.10) × 100.
 
+  고용 · 금리하락 성격 · 금융 충격(12-30) — 같은 원저자의 낱개 코드 「유동성 환경 판정 코드」에만 있는 판정 셋. extra()가 계산한다.
+    고용 스트레스(5점)  Sahm ≥ 0.30(≥ 0.50이면 침체 경고) / 실업률 6달 +0.40%p 이상 / 신규 실업수당 4주 평균이 52주 저점보다 +20% 이상 /
+                        계속 실업수당 +15% 이상이면서 13주도 증가 / 비농업 3달 평균 < 75천 명이면서 12달 평균의 60% 미만
+    금리하락의 성격     2년물 4주 변화 × 고용 점수
+    금융 충격(3점)      하이일드 스프레드 1주 +0.50 · 4주 +0.75 · 5% 이상 / SOFR − IORB 3일 평균 10bp 이상(또는 7.5 이상이면서 20일 평균보다 +7.5) /
+                        STLFSI4 0.50 이상 또는 4주 +0.75. 한 단계 아래(주의)도 센다.
+    ⚠ 낱개 코드는 이 계열들까지 한 날짜표에 넣어 주간을 만든다. IORB가 주말 날짜로 하루 먼저 나와 토 · 일 · 월요일 아침에는 새 주가 하나 생기고
+      금리 4주 변화가 대시보드와 달라진다(3주 변화가 된다). 화면의 금리 숫자는 대시보드(15종) 것이라, 금리하락의 성격도 그 2년물 변화로 가른다.
+    새 계열은 받지 못해도 나머지 계산을 멈추지 않는다(그 판정만 비운다).
+
 [원본 대조 — 2026-11-12] 원본 화면의 숫자 43개(금리 6 · Fed 4 · 민간 신용 3 · 4주 변화 13 · 엔캐리 현재 12 ·
   2024-08-05 기준 5)와 점수(2/4 · 2/2 · 엔캐리 1/6 · 유사도 13%) · 판정 13종이 모두 같음.
 
@@ -67,6 +77,8 @@ SERIES = {
 }
 REQUIRED = ['Real10Y', 'Treasury2Y', 'Treasury10Y', 'Treasury30Y', 'FedAssets', 'TGA', 'RRP',
             'BankLoans', 'Reserves', 'M2', 'USDJPY', 'VIX', 'Nikkei225', 'Sahm']
+EXTRA = {'UNRATE': 'UNRATE', 'ICSA': 'ICSA', 'CCSA': 'CCSA', 'PAYEMS': 'PAYEMS',
+         'SOFR': 'SOFR', 'IORB': 'IORB', 'STLFSI': 'STLFSI4', 'HYOAS': 'BAMLH0A0HYM2'}       # 고용 · 금융 충격에만 쓴다
 CARRY_WEIGHTS = {'JPY': 0.30, 'US2Y': 0.25, 'VIX': 0.20, 'Nikkei': 0.15, 'Sahm': 0.10}
 
 
@@ -134,6 +146,18 @@ def fetch_all():
             log.warning(f'[미국유동성] {name}({code}) 받기 실패 — 보조 지표라 빼고 계산: {e}')
         time.sleep(PAUSE)
     return pd.concat(got, axis=1).sort_index()
+
+
+def fetch_extra() -> dict:
+    """고용 · 금융 충격 재료. 못 받은 계열은 빠진 채로 — 쓰는 쪽(extra)이 그 판정만 비운다."""
+    got = {}
+    for name, code in EXTRA.items():
+        try:
+            got[name] = fetch_fred(code)
+        except Exception as e:
+            log.warning(f'[미국유동성] {name}({code}) 받기 실패 — 그 판정만 비움: {e}')
+        time.sleep(PAUSE)
+    return got
 
 
 def _num(v, nd=4):
@@ -440,12 +464,95 @@ def compute(df) -> dict:
     }
 
 
+def _before(s, end, days):
+    """end에서 달력 days일 전 이하의 마지막 값(원본 _value_days_before). 없으면 NaN."""
+    import pandas as pd
+    old = s[s.index <= end - pd.Timedelta(days=days)]
+    return float('nan') if len(old) == 0 else float(old.iloc[-1])
+
+
+def labor(sahm, unrate, icsa, ccsa, payems) -> dict:
+    """고용 / 실업 스트레스 0~5 — 원본 19절."""
+    un, sa, pay = unrate.dropna(), sahm.dropna(), payems.dropna().diff().dropna()
+    if len(un) < 13 or len(pay) < 12 or len(icsa.dropna()) < 56 or len(ccsa.dropna()) < 56:
+        raise ValueError('고용 추세 계산을 위한 데이터가 부족합니다.')
+
+    def claims(s):
+        m = s.dropna().rolling(4).mean().dropna()
+        now = float(m.iloc[-1])
+        return now, (now / float(m.iloc[-52:].min()) - 1) * 100, (now / float(m.iloc[-14]) - 1) * 100
+
+    ic, ic_low, ic_13 = claims(icsa)
+    cc, cc_low, cc_13 = claims(ccsa)
+    s, u6 = float(sa.iloc[-1]), float(un.iloc[-1] - un.iloc[-7])
+    p3, p12 = float(pay.iloc[-3:].mean()), float(pay.iloc[-12:].mean())
+    trig = {'sahm': s >= 0.30, 'unrate': u6 >= 0.40, 'icsa': ic_low >= 20.0, 'ccsa': cc_low >= 15.0 and cc_13 > 0,
+            'payroll': (p3 < 75 and p3 < p12 * 0.60) if p12 > 0 else p3 < 0}
+    n = sum(map(bool, trig.values()))
+    return {'score': n, 'regime': 'recession' if s >= 0.50 else 'very_high' if n >= 4 else ('calm', 'early', 'slow', 'rising')[n],
+            'trig': {k: bool(v) for k, v in trig.items()}, 'sahm_hit': bool(s >= 0.50),
+            'unrate': _num(un.iloc[-1]), 'unrate_3m': _num(un.iloc[-3:].mean()), 'unrate_6m': _num(u6), 'unrate_yoy': _num(un.iloc[-1] - un.iloc[-13]),
+            'sahm': _num(s), 'icsa': _num(ic, 0), 'icsa_low': _num(ic_low), 'icsa_13w': _num(ic_13),
+            'ccsa': _num(cc, 0), 'ccsa_low': _num(cc_low), 'ccsa_13w': _num(cc_13),
+            'pay': _num(pay.iloc[-1], 2), 'pay_3m': _num(p3, 2), 'pay_12m': _num(p12, 2),
+            'asof': {k: v.index[-1].date().isoformat() for k, v in
+                     (('unrate', un), ('sahm', sa), ('icsa', icsa.dropna()), ('ccsa', ccsa.dropna()), ('pay', payems.dropna()))}}
+
+
+def easing(y2_change: float, score: int) -> str:
+    """금리하락의 성격 — 원본 19-6."""
+    if y2_change < 0:
+        return 'good' if score <= 1 else 'mixed' if score == 2 else 'bad'
+    return 'dilemma' if score >= 3 else 'burden' if score >= 1 else 'inflation'
+
+
+def shock(hy, sofr, iorb, stl, today) -> dict:
+    """갑작스러운 금융 충격 0~3 — 원본 21절. today 뒤 날짜는 뺀다."""
+    import pandas as pd
+
+    day = pd.Timestamp(today)
+    hy, stl = (s.dropna()[lambda x: x.index <= day] for s in (hy, stl))
+    bp = pd.concat({'s': sofr, 'i': iorb}, axis=1).dropna()
+    bp = ((bp['s'] - bp['i']) * 100)[lambda x: x.index <= day]
+    if len(hy) < 25 or len(bp) < 20 or len(stl) < 8:
+        raise ValueError('금융 충격 판단을 위한 데이터가 부족합니다.')
+    h, h1, h4 = float(hy.iloc[-1]), *(float(hy.iloc[-1]) - _before(hy, hy.index[-1], d) for d in (7, 28))
+    r3, r20 = float(bp.iloc[-3:].mean()), float(bp.iloc[-20:].mean())
+    t, t4 = float(stl.iloc[-1]), float(stl.iloc[-1]) - _before(stl, stl.index[-1], 28)
+    # NaN(옛 값 없음)과의 비교는 거짓이라 원본의 isna 확인과 같다
+    hit = {'hy': h1 >= 0.50 or h4 >= 0.75 or h >= 5.00, 'repo': r3 >= 10.0 or (r3 >= 7.5 and r3 - r20 >= 7.5), 'stl': t >= 0.50 or t4 >= 0.75}
+    near = {'hy': hit['hy'] or h1 >= 0.25 or h4 >= 0.50 or h >= 4.00, 'repo': hit['repo'] or r3 >= 5.0 or r3 - r20 >= 5.0,
+            'stl': hit['stl'] or t >= 0.00 or t4 >= 0.50}
+    n, w = sum(map(bool, hit.values())), sum(map(bool, near.values()))
+    return {'score': n, 'watch': w, 'regime': ('local', 'spread', 'system')[n - 1] if n else 'early' if w >= 2 else 'mostly' if w == 1 else 'calm',
+            'lv': {k: 2 if hit[k] else 1 if near[k] else 0 for k in hit},
+            'hy': _num(h), 'hy_1w': _num(h1), 'hy_4w': _num(h4), 'repo': _num(bp.iloc[-1], 2), 'repo_3d': _num(r3), 'repo_20d': _num(r20),
+            'stl': _num(t), 'stl_4w': _num(t4),
+            'asof': {'hy': hy.index[-1].date().isoformat(), 'repo': bp.index[-1].date().isoformat(), 'stl': stl.index[-1].date().isoformat()}}
+
+
+def extra(sahm, got: dict, y2_change: float, today) -> dict:
+    """{'labor', 'easing', 'shock'} — 재료가 모자란 판정은 None."""
+    out = {'labor': None, 'easing': None, 'shock': None}
+    for key, fn in (('labor', lambda: labor(sahm, *(got[k] for k in ('UNRATE', 'ICSA', 'CCSA', 'PAYEMS')))),
+                    ('shock', lambda: shock(*(got[k] for k in ('HYOAS', 'SOFR', 'IORB', 'STLFSI')), today))):
+        try:
+            out[key] = fn()
+        except Exception as e:
+            log.warning(f'[미국유동성] {key} 판정을 비움: {type(e).__name__} {e}')
+    if out['labor'] and y2_change is not None:
+        out['easing'] = easing(y2_change, out['labor']['score'])
+    return out
+
+
 def run(dry: bool = False) -> dict:
     sb = get_supabase_client()
     if not dry and not _has_schema(sb):
         log.warning(f'[미국유동성] {TABLE} 테이블 없음 — sql/us_indicators.sql을 먼저 실행하세요 (건너뜀)')
         return {'date': None, 'skipped': 'no_table'}
-    p = compute(fetch_all())
+    df = fetch_all()
+    p = compute(df)
+    p.update(extra(df['Sahm'], fetch_extra(), p['chg']['y2'], datetime.now(timezone.utc).date()))
     today = (datetime.now(timezone.utc) + timedelta(hours=9)).date().isoformat()
     if not dry:
         sb.table(TABLE).upsert({'base_date': today, 'payload': p,
@@ -453,7 +560,7 @@ def run(dry: bool = False) -> dict:
                                on_conflict='base_date').execute()
     log.info(f"[미국유동성] {'dry-run ' if dry else ''}{today} 자료 {p['data_date']} · Liquidity {p['score']}/4 · "
              f"Credit {p['credit']}/2 · 종합 {p['total']} · 엔캐리 {p['carry']['score']}/6 {p['carry']['regime']} · "
-             f"유사도 {p['carry']['similarity']}%")
+             f"유사도 {p['carry']['similarity']}% · 고용 {(p['labor'] or {}).get('score', '—')}/5 · 금융 충격 {(p['shock'] or {}).get('score', '—')}/3")
     return {'date': today, 'data_date': p['data_date'], 'score': p['score'], 'credit': p['credit'], 'payload': p}
 
 

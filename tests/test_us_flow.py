@@ -79,6 +79,18 @@ def frames(dfs):
     return px
 
 
+def test_new_high_uses_adjusted_close_only_for_nasdaq100():
+    a = bars(seed=1)
+    a.iloc[-30, 2] = a['Close'].max() * 1.02                   # 한 달 전이 최고 종가, 그 뒤 배당을 빼면 오늘이 최고
+    a.iloc[-1, 2] = a['Close'].max() * .999
+    a.iloc[:, 0], a.iloc[:, 1] = a.iloc[:, [0, 2]].max(axis=1), a.iloc[:, [1, 2]].min(axis=1)
+    px = frames({t: a for t in ('S', 'N', 'SN')})
+    px['Adj'] = px['Close'].copy()
+    px['Adj'].iloc[:-20] *= .99
+    p = F.compute(px, [[t, '', t, '금융', t] for t in ('S', 'N', 'SN')], {})
+    assert [(x['nh'], x.get('hs'), x.get('hn')) for x in p['items']] == [(False, None, None), (True, None, 1), (True, None, 1)]
+
+
 def test_items_and_series():
     a, b, new = bars(seed=1), bars(seed=2), bars(seed=3)
     a.iloc[-1, 2] = a['Close'].max() * 1.01                    # 오늘이 1년 최고 종가

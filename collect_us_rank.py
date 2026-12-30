@@ -3,7 +3,7 @@
 [원본] 코랩 코드 넷 — '상대강도 종목(미국S&P)500' · '나스닥100 상대강도 상위' · '미국 S&P500 과 업종 거래대금 분석'
   ① 상대강도(S&P500, 기준 SPY)
        상대값 = 종목 ÷ SPY,  RS = (상대값 ÷ 상대값의 60 · 120 · 250일 평균 − 1) × 100 (소수 둘째 자리),  평균 = 셋의 평균
-       점수 = 100 ÷ (1 + e^(−평균 ÷ 12)) → 70 이상을 큰 순서로. 하나도 없으면 상위 10
+       점수 = 100 ÷ (1 + e^(−평균 ÷ 12)) → 70 이상을 큰 순서로. 하나도 없으면 상위 10. 60 · 120 · 250일마다의 점수도 함께(반올림 앞 RS로)
   ② 변동성 조정 모멘텀(S&P500) 최근 10거래일 각각 상위 20
        최근 1년 종가가 하루도 비지 않은 종목만. 63 · 126 · 252일 구간의 (일간 수익률 평균 ÷ 표준편차) 셋의 평균
   ③ 나스닥100 상대강도 최근 10거래일 각각 상위 15
@@ -56,7 +56,7 @@ def norm(x: float, scale: float = 12) -> float:
 
 
 def relative_strength(close, spy) -> dict:
-    """① close: 날짜 × S&P500 종목, spy: 날짜별 종가 → {'n': 계산한 종목 수, 'strong': 70 이상이 있나, 'items': [[티커, 60, 120, 250, 평균, 점수]]}."""
+    """① close: 날짜 × S&P500 종목, spy: 날짜별 종가 → {'n': 계산한 종목 수, 'strong': 70 이상이 있나, 'items': [[티커, 60, 120, 250, 평균, 점수, 60 점수, 120 점수, 250 점수]]}."""
     import pandas as pd
 
     rows = []
@@ -65,12 +65,13 @@ def relative_strength(close, spy) -> dict:
         if len(d) < min(RS_WINDOWS):
             continue
         rel = d.iloc[:, 0] / d.iloc[:, 1]
-        raw = [round(float(rel.iloc[-1] / rel.iloc[-w:].mean() - 1) * 100, 2) if len(rel) >= w else None for w in RS_WINDOWS]
+        full = [float(rel.iloc[-1] / rel.iloc[-w:].mean() - 1) * 100 if len(rel) >= w else None for w in RS_WINDOWS]
+        raw = [None if x is None else round(x, 2) for x in full]
         have = [x for x in raw if x is not None]
         avg = round(sum(have) / len(have), 2)
-        rows.append([t, *raw, avg, round(norm(avg), 2)])
-    rows.sort(key=lambda r: -r[-1])
-    strong = [r for r in rows if r[-1] >= RS_STRONG]
+        rows.append([t, *raw, avg, round(norm(avg), 2), *(None if x is None else round(norm(x), 2) for x in full)])
+    rows.sort(key=lambda r: -r[5])
+    strong = [r for r in rows if r[5] >= RS_STRONG]
     return {'n': len(rows), 'strong': bool(strong), 'items': strong or rows[:RS_FALLBACK]}
 
 

@@ -1177,6 +1177,12 @@ def job_us_index():
     except Exception as e:
         logging.error(f"❌ [미국지수] 오류: {e}")
         mark_failed(e)
+    try:                                                      # QQQ · SPY의 SuperMA · Elder Impulse · TD Setup(kind='fg_extra_us')
+        k = importlib.import_module('collect_fg_extra').run('us')
+        logging.info(f"=== [공포탐욕 추가] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [공포탐욕 추가] 오류: {e}")
+        mark_failed(e)
 
 
 @_job()
@@ -1226,6 +1232,12 @@ def job_us_52w():
     except Exception as e:
         logging.error(f"❌ [미국52주] 오류: {e}")
         mark_failed(e)
+    try:                                                      # 126거래일을 들고 가는 다른 전략(kind='us_126', 약 15초)
+        k = importlib.import_module('collect_us_126').run()
+        logging.info(f"=== [미국126일] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [미국126일] 오류: {e}")
+        mark_failed(e)
 
 
 @_job(us_holiday=True)
@@ -1259,6 +1271,12 @@ def job_kr_etf_rs():
         logging.info(f"=== [한국ETF] 완료: {r.get('date')} 종목 {p.get('n')} · 쏠림 {(p.get('crowd') or {}).get('value')} ===")
     except Exception as e:
         logging.error(f"❌ [한국ETF] 오류: {e}")
+        mark_failed(e)
+    try:                                                      # 해외 투자 ETF 38개 · 상장 ETF 99개 순위(kind='kr_etf_ranks', 약 15초)
+        k = importlib.import_module('collect_kr_etf_ranks').run()
+        logging.info(f"=== [ETF 순위] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [ETF 순위] 오류: {e}")
         mark_failed(e)
 
 
@@ -1344,6 +1362,12 @@ def job_us_flow():
         logging.error(f"❌ [미국압력] 오류: {e}")
         mark_failed(e)
         return
+    try:                                                      # 오늘 신고가 종목의 업종 · 사업 내용(kind='us_high')
+        k = importlib.import_module('collect_us_high').run(r['date'], r['payload']['items'])
+        logging.info(f"=== [미국신고가] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [미국신고가] 오류: {e}")
+        mark_failed(e)
     try:
         import collect_us_rank
         k = collect_us_rank.run(px=r['px'], universe=r['universe'])
@@ -1595,6 +1619,12 @@ def job_collect_fear_greed():
         logging.info(f"=== [피어앤그리드] 완료: 지수 {n}일 upsert ===")
     except Exception as e:
         logging.error(f"❌ [피어앤그리드] 오류: {e}")
+        mark_failed(e)
+    try:                                                      # Elder Impulse · TD Setup · 개인 항복(kind='fg_extra_kr') — 개인 순매수는 18:20 잡이 먼저 넣는다
+        k = importlib.import_module('collect_fg_extra').run('kr')
+        logging.info(f"=== [공포탐욕 추가] 완료: {k['date']} ===")
+    except Exception as e:
+        logging.error(f"❌ [공포탐욕 추가] 오류: {e}")
         mark_failed(e)
 
 
