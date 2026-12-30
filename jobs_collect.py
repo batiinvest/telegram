@@ -147,6 +147,27 @@ def job_cleanup_market_data():
 
 
 @_job()
+def job_all_stocks():
+    """매일 01:00 — 전 종목 표 · Universe(원본 'ALL' · ' Universe' 시트). 지난 보고서를 하룻밤 몫만 읽고(collect_fin_hist) 표를 새로 만든다.
+    DART는 하루 2만 건이고 넘으면 공시 알림이 멈춘다 → 8,500건, 토요일 실적시즌엔 02:00 재무 백필도 DART를 많이 써 4,000건.
+    읽다가 실패해도 표는 있는 재료로 만든다. 다 못 읽은 것은 다음 날 새벽이 이어서 읽는다."""
+    import datetime as _dt
+    try:
+        import collect_all_stocks
+        import collect_fin_hist
+        d = _dt.date.today()
+        try:
+            collect_fin_hist.run(4000 if d.weekday() == 5 and d.month in (3, 4, 5, 8, 11) else 8500)
+        except Exception as e:
+            logging.error(f"❌ [지난 손익] 오류: {e}")
+            mark_failed(e)
+        collect_all_stocks.run()
+    except Exception as e:
+        logging.error(f"❌ [전종목표] 오류: {e}")
+        mark_failed(e)
+
+
+@_job()
 def job_db_trim():
     """매일 04:10 — DB 용량 정리: 지난 판정값(10거래일) · 발송 기록(30일) · 뉴스(60일). 기준과 까닭은 db_trim.py.
     실패해도 다음 날 새벽이 이어서 지우므로 저녁 재처리 목록에는 넣지 않는다(저녁은 DB가 가장 바쁘다)."""
