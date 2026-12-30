@@ -229,7 +229,7 @@ def plan(db, comps, today) -> list:
                 fs = rep and idx.get((rep[0], rep[1], corp))
                 if not fs:
                     continue
-                latest = latest or rep[:2]
+                latest = latest or (rep[1] in (RC[2], RC[4]) and rep[:2]) or None      # 1 · 3분기 보고서는 직원과 지분 칸을 비워 두는 회사가 많다
                 annual_by = annual_by or (rep[2] and rep[0]) or None
                 if have.get((code, y, q)) != fs:           # 처음이거나, 별도만 있던 때 읽었는데 연결이 나온 것
                     ph = phase(y, rep[2])

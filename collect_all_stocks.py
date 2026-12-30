@@ -322,15 +322,19 @@ def _n(x):
 def owner(rows) -> list:
     """['삼성생명보험㈜ 외 15인', 지분율 합, 주식수 합] — 보통주(의결권 있는 주식) 줄만."""
     common = [r for r in rows or [] if not re.search('우선|종류|채권|의결권\\s*없', str(r.get('stock_knd') or ''))]
-    people = [r for r in common if str(r.get('nm') or '').replace(' ', '') not in ('계', '합계', '소계', '총계', '-', '')]
+    who = lambda r: str(r.get('nm') or '').replace(' ', '')
+    co, pct = (lambda r: _n(r.get('trmend_posesn_stock_co'))), (lambda r: _n(r.get('trmend_posesn_stock_qota_rt')))
+    sums = ('계', '합계', '소계', '총계')
+    people = [r for r in common if who(r) not in (*sums, '-', '') and co(r)]        # 다 판 사람은 세지 않는다
     if not people:
         return [None, None, None]
-    total = [r for r in common if str(r.get('nm') or '').replace(' ', '') in ('계', '합계', '총계')]
-    head = next((r for r in people if '최대주주' in str(r.get('relate') or '') and '특수' not in str(r.get('relate') or '') or str(r.get('relate') or '').strip() == '본인'), people[0])
-    qty = _n(total[-1]['trmend_posesn_stock_co']) if total else add(_n(r['trmend_posesn_stock_co']) or 0 for r in people)
-    pct = _n(total[-1]['trmend_posesn_stock_qota_rt']) if total else add(_n(r['trmend_posesn_stock_qota_rt']) or 0 for r in people)
-    n = len({r['nm'] for r in people if _n(r['trmend_posesn_stock_co'])} | {head['nm']}) - 1
-    return [str(head['nm']).strip() + (f' 외 {n}인' if n else ''), pct, qty]
+    total = [r for r in common if who(r) in sums and co(r)]                         # 뒤에 빈 '계' 줄이 하나 더 붙어 온다
+    main = [r for r in people if str(r.get('relate') or '').strip() == '본인' or ('최대주주' in str(r.get('relate') or '') and '특수' not in str(r.get('relate') or ''))]
+    head = main[0] if main else max(people, key=co)
+    name = str(head['nm']).strip()
+    name = name.replace(' ', '') if all(len(x) == 1 for x in name.split()) else name  # '이 재 용'
+    n = len({who(r) for r in people}) - 1
+    return [name + (f' 외 {n}인' if n else ''), pct(total[-1]) if total else add(pct(r) or 0 for r in people), co(total[-1]) if total else add(co(r) for r in people)]
 
 
 def staff(rows):

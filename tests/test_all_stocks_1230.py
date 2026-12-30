@@ -94,6 +94,10 @@ def test_owner_staff_dividend():
             {'nm': '홍길순', 'relate': '친인척', 'stock_knd': '우선주', 'trmend_posesn_stock_co': '9', 'trmend_posesn_stock_qota_rt': '9'},
             {'nm': '계', 'relate': '-', 'stock_knd': '보통주', 'trmend_posesn_stock_co': '1,500', 'trmend_posesn_stock_qota_rt': '15.5'}]
     assert S.owner(rows) == ['홍길동 외 1인', 15.5, 1500] and S.owner([]) == [None] * 3
+    blank = {'nm': '계', 'relate': None, 'stock_knd': '-', 'trmend_posesn_stock_co': '-', 'trmend_posesn_stock_qota_rt': '-'}
+    assert S.owner(rows + [blank]) == ['홍길동 외 1인', 15.5, 1500]
+    sold = [{**rows[0], 'nm': '국민연금공단', 'trmend_posesn_stock_co': '0'}, {**rows[1], 'nm': '이 재 용'}]
+    assert S.owner(sold) == ['이재용', 5.0, 500]
     assert S.staff([{'fo_bbm': '가', 'sexdstn': '남', 'sm': '10'}, {'fo_bbm': '가', 'sexdstn': '여', 'sm': '5'}]) == 15
     assert S.staff([{'fo_bbm': '가', 'sexdstn': '남', 'sm': '10'}, {'fo_bbm': '성별합계', 'sexdstn': '남', 'sm': '10'}]) == 10
     div = [{'se': '주당 현금배당금(원)', 'stock_knd': '보통주', 'thstrm': '100'}, {'se': '주당 현금배당금(원)', 'stock_knd': '우선주', 'thstrm': '150'}]
@@ -155,3 +159,4 @@ def test_reading_order_fills_the_yearly_columns_first():
     db.executemany('insert into idx values(?,?,?,?)', [(2026, H.RC[1], 'c', 'CFS'), (2025, H.RC[4], 'c', 'CFS'), (2024, H.RC[2], 'c', 'CFS')])
     jobs = H.plan(db, [('000001', 'c')], dt.date(2026, 12, 30))
     assert [(j[0], j[3]) for j in jobs] == [(0, 'fin'), (1, 'fin'), (2, 'own'), (2, 'emp'), (2, 'div'), (3, 'fin')]
+    assert {j[3]: j[6:8] for j in jobs if j[0] == 2} == {'own': (2025, H.RC[4]), 'emp': (2025, H.RC[4]), 'div': (2025, H.RC[4])}   # 1분기 보고서엔 직원 · 지분이 비어 있다
