@@ -145,6 +145,43 @@ def test_top2_weights_by_state():
     assert dict(A.top2(pd.DataFrame({'QQQ': dn, 'SPMO': up}), st)['w']) == {'PSQ': 50, 'X': 15, 'Y': 15, 'IAU': 10, 'BIL': 10}
 
 
+def _heat_px(n=700):
+    ix = days(n)
+    px = pd.DataFrame({t: ramp(ix, r) for t, r in zip(M.HEAT, (.001, .0012, .0005, 0, .0002, .0001, .00015))})
+    px['HYG'] *= 1 + .01 * np.sin(np.arange(n) / 9)
+    return px
+
+
+def test_heat_keeps_every_day_and_starts_at_100():
+    px = _heat_px()
+    h = M.heat(px)
+    assert len(h['d']) == len(h['heat']) == len(h['spy']) == 700 and h['spy'][0] == h['qqq'][0] == 100
+    assert h['heat'][0] == 0 and h['heat'][-1] >= 2.5 and h['trend'] and h['gap'] == []
+
+
+def test_heat_breaks_like_the_original_on_a_vix_only_day():
+    px = _heat_px()
+    px.iloc[-30, [i for i, t in enumerate(M.HEAT) if t != '^VIX']] = np.nan
+    h = M.heat(px)
+    assert h['heat'][-31] >= 2.5 and set(h['heat'][-30:]) == {0} and not h['trend']
+    assert h['gap'] == [px.index[-30].strftime('%Y-%m-%d')] and set(h['parts'].values()) == {None} and h['spy'][-30] is None
+
+
+def test_heat_shock_fills_the_empty_day_with_the_day_before():
+    px = _heat_px()
+    px.iloc[-3, [i for i, t in enumerate(M.HEAT) if t != '^VIX']] = np.nan
+    px.iloc[-1, M.HEAT.index('HYG')] *= .97
+    h = M.heat(px)
+    assert h['on'] and h['shock'][-1] == h['d'][-1] and h['cr5'] < -2
+
+
+def test_heat_refuses_a_missing_ticker():
+    px = _heat_px()
+    px['LQD'] = np.nan
+    with pytest.raises(RuntimeError):
+        M.heat(px)
+
+
 def test_semi_levels():
     f = M.level
     assert [f(75, 1, 1, 0, 0), f(75, -1, 1, 0, 0), f(65, -1, -1, 0, 0), f(55, -1, 0, 0, 0), f(55, 0, 0, 0, 0)] == ['strong', 'peak', 'normal', 'careful', 'neutral']

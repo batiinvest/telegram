@@ -3,6 +3,7 @@
 [원본] 낱개 코드 다섯 — 티커가 정해져 있거나 지수를 보는 것만 자동으로 돌린다. 식 · 기준 숫자는 원본 그대로.
   heat   과열도 0~10 — HYG/IEF · HYG/LQD · RSP/SPY · SPY와 QQQ의 200일선 이격을 1년 표준점수로 바꿔 1.2 · 1.0 · 0.8 · 0.8 · 0.8로 섞고 10일 평균.
          SPY가 200일선 위이고 그 선이 20일 전보다 높으면 바닥 2.5. 기준선 7.5 · 2.0. 충격 = VIX 사흘 +30% 이상 또는 HYG/LQD 닷새 −2% 이하.
+         야후가 미국 휴장일에 VIX만 있는 줄을 주면 이동평균이 1년 남짓 끊겨 0.0이 된다. 원본이 그렇다 — 그 줄을 빼지 말 것(12-30 사용자 결정).
   cop    코포크(월) — 느린 것 (14달 + 11달 수익률)의 지수평균 10, 빠른 것 (4달 + 6달)의 3달 평균. 지수 넷.
          RSI · 스토캐스틱 창은 느린 것 14 · 14, 빠른 것 3 · 6. 원본은 월말 줄에 '오늘' 줄을 한 번 더 넣어 이번 달이 두 줄이 된다. 그대로 둔다.
   mfg    월간 심리 — S&P500 · 나스닥의 125달 평균 이격 · RSI(10) · 10년−5년 금리 · VIX(거꾸로) · HYG/IEF를 0~1로 늘여 20%씩, 그 MACD(6·19·6).
@@ -40,7 +41,7 @@ SEMI = [('NVDA', '엔비디아'), ('AVGO', '브로드컴'), ('AMD', 'AMD'), ('TS
         ('STX', '씨게이트'), ('LITE', '루멘텀'), ('GLW', '코닝'), ('ALAB', '아스테라랩스'), ('005930.KS', '삼성전자'), ('000660.KS', 'SK하이닉스'),
         ('009150.KS', '삼성전기'), ('8035.T', '도쿄일렉트론'), ('6857.T', '어드반테스트'), ('6146.T', '디스코'), ('6920.T', '레이저텍'), ('7735.T', '스크린'),
         ('6526.T', '소시오넥스트'), ('6981.T', '무라타'), ('285A.T', '키옥시아'), ('UMC', 'UMC'), ('ASX', 'ASE'), ('HIMX', '하이맥스'), ('SIMO', '실리콘모션')]
-HEAT_SHOW, SEMI_SHOW, MONTHS_FROM = 756, 504, '2000-01'
+SEMI_SHOW, MONTHS_FROM = 504, '2000-01'
 
 
 def _r(v, nd=2):
@@ -53,10 +54,15 @@ def _list(s, nd=2):
 
 # ── 과열도 ───────────────────────────────────────────────────────────────
 def heat(px) -> dict:
-    """px: 배당 반영 종가(HEAT 일곱). 2015년부터."""
+    """px: 배당 반영 종가(HEAT 일곱). 2015년부터 — 일곱 가운데 하나라도 값이 있는 날은 모두 한 줄이다(휴장일의 VIX만 있는 줄도).
+
+    gap: 지금 값을 못 내게 만든 빈 줄의 날짜. 화면이 '식어서 0'과 '셈하지 못해 0'을 갈라 적는 데 쓴다.
+    """
     import numpy as np
     import pandas as pd
 
+    if px[HEAT].notna().sum().min() < 252:
+        raise RuntimeError('일곱 가운데 받지 못한 시세가 있습니다')
     z = lambda s: (s - s.rolling(252).mean()) / s.rolling(252).std(ddof=0)
     norm = lambda s, lo, hi: ((s - lo) / (hi - lo)).clip(0, 1)
     ext = lambda s: s / s.rolling(200).mean() - 1
@@ -70,15 +76,18 @@ def heat(px) -> dict:
     raw = ((c * w).sum(axis=1) / den).where(den > 0)
     level = (raw * 10).rolling(10).mean()
     ma = px['SPY'].rolling(200).mean()
-    trend = (px['SPY'] > ma) & (ma.diff(20) > 0)
+    slope = ma.diff(20)
+    trend = (px['SPY'] > ma) & (slope > 0)
     final = pd.concat([level, pd.Series(np.where(trend, 2.5, 0.), index=px.index)], axis=1).max(axis=1)
-    vix3, cr5 = px['^VIX'].pct_change(3), (px['HYG'] / px['LQD']).pct_change(5)
+    chg = lambda s, n: s.ffill().pct_change(n, fill_method=None)                  # 판다스 기본값(빈 날은 앞날 값)과 같다
+    vix3, cr5 = chg(px['^VIX'], 3), chg(px['HYG'] / px['LQD'], 5)
     shock = (vix3 >= .30) | (cr5 <= -.02)
-    t = final.index[-HEAT_SHOW:]
-    base = px.loc[t[0]]
-    hit = [d.strftime('%Y-%m-%d') for d in shock.index[shock] if d >= t[0]]
-    return {'d': [d.strftime('%Y-%m-%d') for d in t], 'heat': _list(final[t]), 'spy': _list(px['SPY'][t] / base['SPY'] * 100, 1),
-            'qqq': _list(px['QQQ'][t] / base['QQQ'] * 100, 1), 'shock': hit, 'trend': bool(trend.iloc[-1]), 'on': bool(shock.iloc[-1]),
+    day = lambda ix: [d.strftime('%Y-%m-%d') for d in ix]
+    first = lambda t: _list(px[t] / px[t].dropna().iloc[0] * 100, 1)
+    cut = c.iloc[-1].isna().any() or level.isna().iloc[-1] or slope.isna().iloc[-1]
+    late = px[HEAT].iloc[-(200 + 252 + 10):]
+    return {'d': day(px.index), 'heat': _list(final), 'spy': first('SPY'), 'qqq': first('QQQ'), 'shock': day(shock.index[shock]),
+            'gap': day(late.index[late.isna().any(axis=1)]) if cut else [], 'trend': bool(trend.iloc[-1]), 'on': bool(shock.iloc[-1]),
             'parts': {k: _r(v * 10, 1) for k, v in c.iloc[-1].items()}, 'raw': _r(level.iloc[-1]), 'vix3': _r(vix3.iloc[-1] * 100, 1), 'cr5': _r(cr5.iloc[-1] * 100)}
 
 
@@ -243,7 +252,7 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None)
             log.error(f'[시장점검] {key} 실패: {type(e).__name__} {str(e)[:160]}')
 
     us = fetch(sorted({*HEAT, *MFG, '^GSPC', '^IXIC'}), '2000-01-01')
-    part('heat', lambda: heat(us.loc['2015-01-01':, HEAT].dropna(subset=['SPY'])))
+    part('heat', lambda: heat(us.loc['2015-01-01':, HEAT].dropna(how='all')))
     part('mfg', lambda: monthly_mood(us))
 
     def _cop():
