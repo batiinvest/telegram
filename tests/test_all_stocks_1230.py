@@ -146,3 +146,12 @@ def test_budget_stops_before_the_daily_limit():
     b.take(), b.take()
     with pytest.raises(H.Stop):
         b.take()
+
+
+def test_reading_order_fills_the_yearly_columns_first():
+    assert [H.phase(2026, False), H.phase(2025, True), H.phase(2022, True), H.phase(2024, False), H.phase(2024, True), H.phase(2025, False)] == [0, 1, 1, 3, 4, 4]
+    db = sqlite3.connect(':memory:')
+    db.executescript("""create table idx(by int, rc text, corp text, fs text); create table rep(code text, y int, q int, fs text); create table ext(code text, kind text, by int, rc text)""")
+    db.executemany('insert into idx values(?,?,?,?)', [(2026, H.RC[1], 'c', 'CFS'), (2025, H.RC[4], 'c', 'CFS'), (2024, H.RC[2], 'c', 'CFS')])
+    jobs = H.plan(db, [('000001', 'c')], dt.date(2026, 12, 30))
+    assert [(j[0], j[3]) for j in jobs] == [(0, 'fin'), (1, 'fin'), (2, 'own'), (2, 'emp'), (2, 'div'), (3, 'fin')]

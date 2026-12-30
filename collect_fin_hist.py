@@ -10,7 +10,7 @@
   결산월이 12월이 아닌 회사는 달력 분기마다 그 보고서를 찾아 읽는다(fiscal_year).
 [예산] 공시 알림과 같은 키라 하루 2만 건 한도를 나눠 쓴다. 한 번에 max_calls까지만, '020'이 오면 바로 멈춘다.
   어느 회사가 어느 보고서를 냈는지는 묶음 조회(100곳에 1건)로 먼저 안다 → 없는 보고서를 부르지 않는다.
-  차례: 올해 보고서 → 최대주주 · 직원 · 배당 → 한 해 걸러 하나씩(이것으로 모든 분기가 찬다) → 나머지(원본에 더 가까운 값으로 바뀐다). 저마다 시가총액 큰 순서.
+  차례: 올해 보고서 → 두 해 걸러 사업보고서(연도별 칸) → 최대주주 · 직원 · 배당 → 한 해 걸러 하나씩(이것으로 모든 분기가 찬다) → 나머지(원본에 더 가까운 값으로 바뀐다). 저마다 시가총액 큰 순서.
 [저장] 서버 data/fin_hist.db (sqlite, 만드는 재료) — 화면이 읽는 표는 collect_all_stocks.py가 만든다.
   val: 달력 (y, q)로 끝나는 기간의 손익. span Q 석 달 · C 연초부터 누적 · A 한 해. src 0 그 보고서 · 1 다음 해 보고서 · 2 그다음 해 보고서.
 
@@ -127,10 +127,10 @@ def ended(y, q) -> date:
 
 
 def phase(y, annual) -> int:
-    """읽는 차례 — 0 올해 것 · 1 한 해 걸러(사업보고서는 두 해 걸러) · 2 나머지."""
+    """읽는 차례 — 0 올해 것 · 1 두 해 걸러 사업보고서(하룻밤이면 연도별 칸이 다 찬다) · (2 최대주주 · 직원 · 배당) · 3 한 해 걸러 분기 · 4 나머지."""
     if y >= 2026:
         return 0
-    return 1 if (y in ANNUAL_STEP if annual else y % 2 == 0) else 2
+    return (1 if y in ANNUAL_STEP else 4) if annual else 3 if y % 2 == 0 else 4
 
 
 def call(session, key, name, params, budget, tries=3):
@@ -233,11 +233,11 @@ def plan(db, comps, today) -> list:
                 annual_by = annual_by or (rep[2] and rep[0]) or None
                 if have.get((code, y, q)) != fs:           # 처음이거나, 별도만 있던 때 읽었는데 연결이 나온 것
                     ph = phase(y, rep[2])
-                    out.append((ph if ph == 0 else ph + 1, i, -(y * 10 + q), 'fin', code, corp, y, q, rep, fs))
+                    out.append((ph, i, -(y * 10 + q), 'fin', code, corp, y, q, rep, fs))
         for kind in EXTRA:
             want = (annual_by, RC[4]) if kind == 'div' else latest
             if want and want[0] and ext.get((code, kind)) != tuple(want):
-                out.append((1, i, 0, kind, code, corp, *want, None, ''))
+                out.append((2, i, 0, kind, code, corp, *want, None, ''))
     return sorted(out, key=lambda t: t[:3])
 
 
@@ -288,7 +288,7 @@ def run(max_calls: int = 8500, codes=None, workers: int = 8) -> dict:
     db, session, t0 = open_db(), requests.Session(), time.time()
     n, bad, left = {'fin': 0, 'own': 0, 'emp': 0, 'div': 0}, 0, 0
     y0 = today.year
-    scopes = ((range(y0, max(y0 - 2, FIRST - 1), -1), 2), (range(y0 - 2, FIRST - 1, -1), 9))     # 최근 두 해의 목록과 급한 것부터
+    scopes = ((range(y0, max(y0 - 2, FIRST - 1), -1), 1), (range(y0 - 2, FIRST - 1, -1), 9))     # 최근 두 해의 목록과 급한 것부터
     try:
         for years, upto in scopes:
             refresh_index(db, session, key, [c for _, c in comps], today, budget, years, workers)
