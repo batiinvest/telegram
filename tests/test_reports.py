@@ -64,7 +64,8 @@ def _restore_stubs(saved):
             sys.modules[name] = orig
 
 
-_saved = _install_stubs()
+# 앞에 돈 시험이 진짜 managers를 문 채로 불러 둔 것을 받으면, 보낸 기록이 진짜 파일에 남아 뒤 시험이 건너뛴다 → 새로 불러온다
+_saved = _install_stubs() | {n: sys.modules.pop(n, None) for n in ("naver_report", "kind_ir")}
 import naver_report as N        # noqa: E402
 import kind_ir as K             # noqa: E402
 _restore_stubs(_saved)
