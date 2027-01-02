@@ -65,6 +65,11 @@ def test_ndx_marks_days_when_spy_is_below_zero():
     assert U.ndx_strength(c)['neg'] == []
 
 
+def test_ndx_keeps_the_list_written_in_the_original():
+    assert len(U.NDX) == len(set(U.NDX)) == 101 and U.NDX == sorted(U.NDX) and 'SPY' not in U.NDX
+    assert {'ANSS', 'SMCI', 'ZS'} <= set(U.NDX) and not {'PLTR', 'MSTR', 'WMT'} & set(U.NDX)      # 지금 구성종목으로 바꾸지 않는다
+
+
 def test_dollar_spike_uses_the_five_days_before():
     i = pd.bdate_range('2026-12-01', periods=8)
     c, v = pd.DataFrame({'A': [10.] * 8, 'B': [20.] * 8}, i), pd.DataFrame({'A': [1e6] * 7 + [3e6], 'B': [1e6] * 7 + [1.5e6]}, i)
@@ -142,24 +147,52 @@ def doc(**k):
 def test_facility_joins_corrections_and_drops_offices():
     r = F.build({'1': doc(), '2': doc(day='2026-09-01', amt=150, fix='금액 변경'), '3': doc(corp='c2', what='신사옥'),
                  '4': doc(corp='c3', name='지주', sub='가', a='2026-07-01', d='2026-07-01'), '5': doc(corp='c4', a='2026-07-01', d='2026-07-01', amt=100),
-                 '6': {'corp': 'c5', 'tries': 1}})
-    assert r['skipped'] == 1 and [x['no'] for x in r['items']] == ['2', '5']
-    x = r['items'][0]
-    assert (x['amt'], x['was'], x['first'], x['last'], x['fix']) == (150, 100, '2026-06-01', '2026-09-01', '금액 변경')
+                 '6': {'corp': 'c5', 'tries': 1}}, today='2026-12-30')
+    assert r['skipped'] == 1 and r['done'] == [] and [x['no'] for x in r['going']] == ['2', '5']
+    x = r['going'][0]
+    assert (x['amt'], x['was'], x['last'], x['fix'], x['what']) == (150, '2026.06.01', '2026.09.01', '금액 변경', '공장')
+    two = F.build({'1': doc(), '2': doc(what='창고', amt=70), '3': doc(day='2026-08-01', what='창고', amt=80, fix='금액 변경')}, today='2026-12-30')['going']
+    assert [(x['what'], x['amt'], x['was']) for x in two] == [('공장', 100, ''), ('창고', 80, '2026.06.01')]      # 같은 날 정한 두 투자는 두 줄
+    assert r['going'][1]['was'] == ''                                       # 정정이 없으면 '정정전'은 빈칸(원본과 같음)
 
 
 def test_facility_keeps_the_parent_nearest_to_the_investor():
     r = F.build({'1': doc(corp='p', name='SK', sub='SK이노베이션(주)'), '2': doc(corp='q', name='SK이노베이션', sub='에스케이온㈜'),
-                 '3': doc(corp='z', name='다른 회사', amt=999)})
-    assert sorted(x['name'] for x in r['items']) == ['SK이노베이션', '다른 회사']
+                 '3': doc(corp='z', name='다른 회사', amt=999)}, today='2026-12-30')
+    assert sorted(x['name'] for x in r['going']) == ['SK이노베이션(에스케이온)', '다른 회사']      # 원본의 'LS(LS전선)'처럼
 
 
 def test_facility_first_day_when_only_a_correction_is_known():
-    x = F.build({'9': doc(day='2026-12-29', d='2025-08-12', a='2025-08-12', fix='종료일 변경')})['items'][0]
-    assert x['first'] == '2025-08-12' and x['last'] == '2026-12-29' and x['was'] is None
+    x = F.build({'9': doc(day='2026-12-29', d='2025-08-12', a='2025-08-12', fix='종료일 변경')}, today='2026-12-30')['going'][0]
+    assert x['was'] == '2025.08.12' and x['last'] == '2026.12.29'
 
 
-# ── 경기선행지수 · 계절성 ────────────────────────────────────────────────
+def base_row(**k):
+    return {'corp': 'c1', 'code': '000001', 'name': '가', 'was': '', 'last': '2023.05.10', 'fix': '', 'what': '신규시설투자', 'why': '증설', 'amt': 100,
+            'pct': 1.5, 'a': '2023-05-10', 'b': '2024-10-31', 'no': '20230510000001', **k}
+
+
+def test_facility_base_rows_stay_as_written_and_split_by_end_day():
+    base = [base_row(), base_row(name='나', corp='c2', b='2024-12-31', a=''), base_row(name='다', corp='c3', b='')]
+    r = F.build({}, base, '2024-11-29')
+    assert [x['name'] for x in r['done']] == ['가'] and [x['name'] for x in r['going']] == ['나', '다']      # 종료일이 없으면 맨 뒤
+    assert r['done'][0] == {k: v for k, v in base[0].items() if k != 'corp'}
+    assert [x['name'] for x in F.build({}, base, '2025-01-01')['done']] == ['가', '나']                     # 종료일이 지나면 옮긴다
+
+
+def test_facility_correction_updates_the_base_row():
+    fix = doc(day='2025-03-02', d='2023-05-10', a='2023-05-10', b='2026-12-31', amt=130, kind='신규시설투자', what='', fix='기간 연장')
+    r = F.build({'20250302000001': fix}, [base_row(hl='r'), base_row(a='2022-01-01', last='2022.01.01')], '2025-06-01')
+    x = r['going'][0]
+    assert len(r['done']) == 1 and len(r['going']) == 1 and r['done'][0]['a'] == '2022-01-01'
+    assert (x['was'], x['last'], x['fix'], x['amt'], x['b'], x['hl'], x['no']) == ('2023.05.10', '2025.03.02', '기간 연장', 130, '2026-12-31', 'r', '20250302000001')
+    old = F.build({'20240101000001': doc(day='2024-01-01')}, [base_row()], '2025-06-01')                    # 원본이 끝나기 전의 공시는 원본에 맡긴다
+    assert len(old['done']) == 1 and not old['going']
+    gone = F.build({'20250302000003': doc(day='2025-03-02', d='2025-03-02', a='', b='', amt=None, fix='투자 중단', prev='2023-05-10')}, [base_row(b='2026-12-31')], '2025-06-01')
+    assert not gone['going'] and (gone['done'][0]['amt'], gone['done'][0]['b'], gone['done'][0]['fix']) == (None, '', '투자 중단')      # 거둬들인 투자
+    new = F.build({'20250302000002': doc(day='2025-03-02', d='2025-03-02', a='2023-05-10')}, [base_row()], '2025-06-01')
+    assert len(new['done']) == 1 and len(new['going']) == 1                                                  # 정정이 아니면 새 줄
+
 
 def test_cli_change_and_missing_area():
     rows = [(a, f'{y}-{m:02d}', 100 + (y - 2024) * 12 + m) for a in ('G7', 'G20', 'USA', 'KOR') for y in (2024, 2025) for m in range(1, 13)]

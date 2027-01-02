@@ -6,13 +6,14 @@
        점수 = 100 ÷ (1 + e^(−평균 ÷ 12)) → 70 이상을 큰 순서로. 하나도 없으면 상위 10. 60 · 120 · 250일마다의 점수도 함께(반올림 앞 RS로)
   ② 변동성 조정 모멘텀(S&P500) 최근 10거래일 각각 상위 20
        최근 1년 종가가 하루도 비지 않은 종목만. 63 · 126 · 252일 구간의 (일간 수익률 평균 ÷ 표준편차) 셋의 평균
-  ③ 나스닥100 상대강도 최근 10거래일 각각 상위 15
+  ③ 나스닥100 상대강도 최근 10거래일 각각 상위 15 — 명단은 원본 코드에 적힌 101개(2025년판) 그대로다(NDX). 지금 구성종목으로 바꾸지 말 것
+       (12-30 사용자 결정). 상장폐지된 ANSS도 그대로 묻는다 — 지금은 같은 티커를 다른 회사가 쓴다. 이름은 야후가 주는 지금 회사 것이다.
        수정 종가 1년, 빈칸은 앞 값. 63 · 126 · 252일 일간 수익률 평균 × 0.5 · 0.3 · 0.2 의 합 ÷ 같은 식의 SPY 값
        ⚠ SPY 값이 음수인 날은 순서가 뒤집힌다 — 원본 식 그대로 두었다(화면에 그 날을 알린다).
   ④ 거래대금 급증 상위 30(S&P500 · 업종 ETF 170개)
        달러 거래대금 = 종가 × 거래량,  급증 = 마지막 날 − 그 앞 5거래일 평균
   종가는 배당을 반영하지 않은 값(③만 수정 종가), 자료는 야후 일봉 — 원본과 같다.
-[원본과 다른 것] 종목 명단: 원본은 한국경제 페이지에서 긁은 S&P500과 손으로 적은 나스닥100(2025년판), 여기서는 위키백과의 지금 구성종목(us_flow와 같은 목록).
+[S&P500 명단] 위키백과의 지금 구성종목(us_flow와 같은 목록) — 원본 '상대강도 종목(미국S&P)'과 같다. '…500' 판과 거래대금 코드는 같은 S&P500을 한국경제 페이지에서 긁는다.
   원본은 돌릴 때마다 한 번 보는 도구라 저장된 숫자가 없다 → 원본 코드의 식을 그대로 옮긴 시험(tests/test_us_rank.py)으로 견준다.
 
 [저장] 하루 한 줄(base_date = 미국 마지막 거래일), 10일만 남긴다. 시세는 job_us_flow가 받은 것을 이어받아 쓴다(따로 돌리면 새로 받는다).
@@ -40,6 +41,10 @@ RS_WINDOWS, RS_STRONG, RS_FALLBACK = (60, 120, 250), 70, 10
 VAM_WINDOWS, VAM_TOP = (63, 126, 252), 20
 NDX_WEIGHTS, NDX_TOP = (0.5, 0.3, 0.2), 15
 LAST_DAYS = 10
+NDX = ('AAPL ABNB ADBE ADI ADP ADSK AEP AMAT AMD AMGN AMZN ANSS ARM ASML AVGO AZN BIIB BKNG BKR CCEP CDNS CDW CEG CHTR CMCSA COST CPRT '
+       'CRWD CSCO CSGP CSX CTAS CTSH DASH DDOG DLTR DXCM EA EXC FANG FAST FTNT GEHC GFS GILD GOOG GOOGL HON IDXX ILMN INTC INTU ISRG KDP '
+       'KHC KLAC LIN LRCX LULU MAR MCHP MDB MDLZ MELI META MNST MRNA MRVL MSFT MU NFLX NVDA NXPI ODFL ON ORLY PANW PAYX PCAR PDD PEP PYPL '
+       'QCOM REGN ROP ROST SBUX SMCI SNPS TEAM TMUS TSLA TTD TTWO TXN VRSK VRTX WBD WDAY XEL ZS').split()
 SPIKE_DAYS, SPIKE_TOP = 5, 30
 NAME_LIMIT = 40                 # 한 번에 새로 물어볼 ETF 이름 수
 ETFS = ('QCLN PBW URA NLR PSI SOXX TAN XTL XAR QTEC CARZ XSD ITA IXN AIRR IGM IYW SOCL XLK XLY FXL FDIS VCR IGV FTEC VGT PKB ECON SKYY '
@@ -186,6 +191,7 @@ def compute(px: dict, universe: list, extra: tuple) -> dict:
          'dv': {'sp': dollar_spike(close[sp], px['Volume']), 'etf': dollar_spike(etf_c, etf_v)}}
     used = {r[0] for r in p['rs']['items']} | {r[0] for r in p['dv']['sp']} | {t for k in ('vam', 'ndx') for d in p[k]['top'] for t in d}
     p['names'] = {u[0]: [u[1] or u[2], u[3]] for u in universe if u[0] in used}
+    p['more'] = sorted(used - set(p['names']))                    # 지금 S&P500 · 나스닥100에 없는 종목 — 이름은 야후에 묻는다
     return p
 
 
@@ -197,10 +203,13 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None)
         universe = collect_us_flow._last(sb).get('uni') or collect_us_flow.fetch_universe()
         px = collect_us_flow.fetch_prices([u[0] for u in universe])
     days = list(px['Close'].index)
-    p = compute(px, universe, fetch_extra([u[0] for u in universe if 'N' in u[4]], days))
-    old = sb.table(TABLE).select('names:payload->etf').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
+    p = compute(px, universe, fetch_extra(NDX, days))
+    old = sb.table(TABLE).select('names:payload->etf,more:payload->ndx').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
     known = (old[0]['names'] if old else None) or {}
     p['etf'] = {**known, **etf_names(known, [r[0] for r in p['dv']['etf']])}
+    seen = ((old[0].get('more') if old else None) or {}).get('names') or {}
+    p['ndx']['names'] = {**seen, **{t: [v[0], ''] for t, v in etf_names(seen, p.pop('more')).items()}}
+    p['names'].update({t: v for t, v in p['ndx']['names'].items() if t not in p['names']})
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()},
