@@ -1756,6 +1756,12 @@ def job_collect_exports():
     except Exception as e:
         logging.error(f"❌ [수출] 오류: {e}")
         mark_failed(e)
+    try:
+        import collect_exports
+        collect_exports.dram_sheet()             # 원본 첫 시트 — 삼성전자 월간 주가 × 디램 판가 전년비
+    except Exception as e:
+        logging.error(f"❌ [수출] 디램 판가 시트 오류: {e}")
+        mark_failed(e)
 
 
 @_job()

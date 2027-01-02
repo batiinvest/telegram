@@ -416,6 +416,45 @@ def run(start: str = None, only: set = None) -> dict:
     return {'series': len(nat) + len(sgg), 'rows': n_rows, 'calls': api.calls}
 
 
+# ── 원본 「9월 잠정」의 첫 시트 '반도체 수출 판가 증가율' ─────────────────────
+DRAM_HS, DRAM_CO, DRAM_FROM, DRAM_KIND = '8542321010', '005930', 2007, 'dram_yoy'
+
+
+def dram_rows(px: dict, price: dict, now: str) -> list:
+    """[[YYYY-MM, 월간수정주가, 디램판가(달러/kg), 디램판가 yoy], …] 2007년 1월부터 이달까지.
+    판가가 아직 안 나온 달은 원본 식(C252 = C251)처럼 마지막 판가를 이어 쓴다 — 전년비는 그 값으로 계산된다."""
+    out, c, last, ym = [], {}, max(price, default=''), f'{DRAM_FROM}-01'
+    while ym <= now:
+        v = price.get(ym)
+        c[ym] = v if v is not None else c.get(_ym_add(ym, -1)) if last and ym > last else None
+        was = c.get(_ym_add(ym, -12))
+        out.append([ym, px.get(ym), c[ym] and round(c[ym], 2), round(c[ym] / was - 1, 4) if c[ym] and was else None])
+        ym = _ym_add(ym, 1)
+    return out
+
+
+def dram_sheet(bars=None) -> int:
+    """삼성전자 월간 수정주가 × 디램 수출 판가 전년비 → market_snapshot(kind 'dram_yoy'). 2021년까지의 판가는
+    `collect_exports.py --backfill 2007-01 --only p002`로 한 번 채워 둔 값(2027-01-02)."""
+    if bars is None:
+        from collect_all_stocks import _bars as bars
+    from db_utils import fetch_all_pages
+    sb, today = get_supabase_client(), _kst_today()
+    price = {r['ym']: r['exp_usd'] / r['exp_wgt'] for r in fetch_all_pages(
+        sb.table('export_monthly').select('ym,exp_usd,exp_wgt').eq('lvl', 'nat').eq('hs', DRAM_HS).eq('area', '').order('ym')) if r['exp_usd'] and r['exp_wgt']}
+    px = {}
+    for y in range(DRAM_FROM, today.year + 1, 8):            # 월봉은 한 번에 100달까지
+        for d, v in bars(DRAM_CO, f'{y}0101', min(f'{y + 7}1231', f'{today:%Y%m%d}'), 'M', True):
+            px[f'{d[:4]}-{d[4:6]}'] = v
+    rows = dram_rows(px, price, f'{today:%Y-%m}')
+    if sum(r[1] is not None for r in rows) < 200 or sum(r[2] is not None for r in rows) < 200:
+        raise RuntimeError(f'디램 판가 시트 재료가 모자람 — 주가 {len(px)}달 · 판가 {len(price)}달')
+    sb.table('market_snapshot').upsert({'kind': DRAM_KIND, 'base_date': str(today), 'payload': {'rows': rows}}, on_conflict='kind,base_date').execute()
+    sb.table('market_snapshot').delete().eq('kind', DRAM_KIND).lt('base_date', str(today - timedelta(days=5))).execute()
+    log.info(f'[수출] 반도체 수출 판가 증가율 {rows[0][0]}~{rows[-1][0]} · 판가 {max(price)}까지')
+    return len(rows)
+
+
 def seed_wb(path: str):
     """원본 워크북 기록 → export_wb (관리자만 읽음). JSON {item_id: [[ym, usd, wgt], ...]}"""
     sb = get_supabase_client()
@@ -429,6 +468,8 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     if '--seed-wb' in args:
         seed_wb(args[args.index('--seed-wb') + 1])
+    elif '--dram' in args:
+        print(dram_sheet())
     else:
         st = args[args.index('--backfill') + 1] if '--backfill' in args else None
         only = set(args[args.index('--only') + 1].split(',')) if '--only' in args else None
