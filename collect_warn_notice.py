@@ -3,7 +3,7 @@
 [원본] 「일정 및 수주잔고」 엑셀의 '투경관리' 시트 — 투경지정예고(종목 · 유형 · 공시일 · 지정일 · 판단 마지막날). 손으로 적어 온 표다.
   공시일 = 지정일의 앞 거래일(장이 끝난 뒤 공시한다), 판단 마지막날 = 지정일을 첫날로 쳐 10거래일째 —
   원본 예: 2026-04-20 공시 → 04-21 지정 → 05-06까지(노동절 · 어린이날 쉼).
-  같은 시트의 '투자경고종목' 쪽은 앱의 '투자경고 해제' 화면이 이미 한다.
+  같은 시트의 '투자경고종목'(종목명 · 공시일 · 지정일 · 최초 해제 판단일)은 앱이 시세 표로 만든다 — 앞날의 판단일을 셀 거래일이 payload.open.
 [자료] KIS 종목 마스터의 '경고 예고' 표시. 아침 7시 반쯤 그날 것으로 바뀌고, 예고된 날 하루만 켜진다 → 날마다 받아 이어 붙인다.
   그래서 처음 돌린 2026-12-29 앞의 예고는 없다. 휴장일은 KIS 국내휴장일조회.
 [저장] 하루 한 줄(base_date = 받은 날), 30일. payload.items = 판단 마지막날이 지나지 않은 예고 전부(새 것이 위).
@@ -72,7 +72,7 @@ def run(dry: bool = False) -> dict:
         return {'date': today, 'n': 0, 'payload': None}
     before = [d for d in trading_days(sb, today, 2) if d < today][-1]
     old = sb.table(TABLE).select('base_date,payload').eq('kind', KIND).lt('base_date', today).order('base_date', desc=True).limit(1).execute().data
-    p = {'asof': today, 'since': (old[0]['payload'].get('since') if old else None) or today,
+    p = {'asof': today, 'open': days, 'since': (old[0]['payload'].get('since') if old else None) or today,
          'items': merge(old[0]['payload']['items'] if old else [], kis_master.load(), today, before, days[JUDGE_DAYS - 1])}
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': today, 'payload': p, 'updated_at': datetime.now(timezone.utc).isoformat()},

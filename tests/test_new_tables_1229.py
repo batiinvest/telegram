@@ -106,6 +106,17 @@ def test_accel_jump_mark():
     assert A.jumped(px, '202612')
 
 
+def test_accel_keeps_the_left_out_stocks_and_their_missing_months():
+    months = [A.back('202612', k) for k in range(36)]
+    full = {m: 100 + k for k, m in enumerate(months)}
+    late = {m: 50 for m in months if m >= '202604'}                          # 2025-12 ~ 2026-03 네 달이 빈다
+    p = A.compute({'1': full, '2': late}, {'kosdaq': ['1', '2', '3']}, {'1': '가', '2': '나', '3': '다'}, '202612', '2026-12-30', ['1', '3'])
+    assert p['out'] == [['kosdaq', '2', ['202603', '202602', '202601', '202512']], ['kosdaq', '3', months[:13]]]
+    assert p['groups']['kosdaq']['n'] == 3 and p['groups']['kosdaq']['ok'] == 1 and set(p['names']) == {'1', '2', '3'} and p['kq'] == ['1', '3']
+    c, s, px, r, j = p['groups']['kosdaq']['top'][0]
+    assert (c, px, j, len(r)) == ('1', 100, 0, 12) and r[0] == round(100 / 101 - 1, 6)
+
+
 # ── 종목 마스터 · 지정예고 ───────────────────────────────────────────────
 
 def line(code, name, tail, **p):

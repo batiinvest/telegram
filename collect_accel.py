@@ -96,18 +96,25 @@ def members(rows: dict) -> dict:
     return {g: out[g] for g in GROUPS}
 
 
-def compute(px: dict, groups: dict, names: dict, month: str, asof: str) -> dict:
-    """px: {코드: {'YYYYMM': 종가}} → 화면에 쓸 모양."""
-    p = {'asof': asof, 'month': month, 'groups': {}, 'hist': {}, 'names': {}}
+def missing(px: dict, month: str) -> list:
+    """열세 달 가운데 종가가 없는 달, 최근부터 — 원본 '제외종목' 시트의 누락월."""
+    return [m for m in (back(month, k) for k in range(13)) if not px.get(m)]
+
+
+def compute(px: dict, groups: dict, names: dict, month: str, asof: str, kosdaq=()) -> dict:
+    """px: {코드: {'YYYYMM': 종가}} → 화면에 쓸 모양. out = 원본 '제외종목'(지수 · 코드 · 누락월), kq = 이름표 가운데 코스닥 종목."""
+    p = {'asof': asof, 'month': month, 'groups': {}, 'hist': {}, 'names': {},
+         'out': [[g, c, m] for g, codes in groups.items() for c in codes if (m := missing(px.get(c) or {}, month))]}
     for g, codes in groups.items():
         now = top(px, codes, month)
         p['groups'][g] = {'n': len(codes), 'ok': sum(returns(px.get(c) or {}, month) is not None for c in codes),
-                          'top': [[c, round(s, 4), px[c][month], [round(x, 4) for x in r], int(jumped(px[c], month))] for s, c, r in now]}
+                          'top': [[c, round(s, 4), px[c][month], [round(x, 6) for x in r], int(jumped(px[c], month))] for s, c, r in now]}
         for k in range(1, HIST_MONTHS):
             m = back(month, k)
-            p['hist'].setdefault(m, {})[g] = [[c, round(s, 3), px[c][m]] for s, c, _ in top(px, codes, m)]
-    used = {r[0] for g in p['groups'].values() for r in g['top']} | {r[0] for h in p['hist'].values() for L in h.values() for r in L}
+            p['hist'].setdefault(m, {})[g] = [[c, round(s, 4), px[c][m]] for s, c, _ in top(px, codes, m)]
+    used = {r[0] for g in p['groups'].values() for r in g['top']} | {r[0] for h in p['hist'].values() for L in h.values() for r in L} | {r[1] for r in p['out']}
     p['names'] = {c: names[c] for c in sorted(used)}
+    p['kq'] = sorted(used & set(kosdaq))
     return p
 
 
@@ -190,7 +197,7 @@ def run(dry: bool = False) -> dict:
     codes = sorted({c for g in groups.values() for c in g})
     past, now = past_bars(codes, month), month_now(sb, codes, day)
     px = {c: usable({**past.get(c, {}), **({month: now[c]} if c in now else {})}, rows[c].listed) for c in codes}
-    p = compute(px, groups, {c: rows[c].name for c in codes}, month, day)
+    p = compute(px, groups, {c: rows[c].name for c in codes}, month, day, [c for c in codes if rows[c].market == 'KOSDAQ'])
     if any(len(g['top']) < TOP for g in p['groups'].values()):
         raise RuntimeError(f"30종목을 채우지 못한 지수가 있습니다: { {k: len(g['top']) for k, g in p['groups'].items()} }")
     if not dry:
