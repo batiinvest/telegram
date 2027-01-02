@@ -246,9 +246,9 @@ def test_semi_cycle_reweights_what_is_missing():
     f.loc[ix[-30:], 'hy'] = 3.5
     r = Y.semi(f, q)
     assert r['z'][2][2] is None and all(v is None or 20 <= v <= 80 for v in r['semi']) and r['m'][-1] == '2014-12'
-    assert [len(r['last24']), len(r['last12'])] == [24, 12] and r['last24'][-1][:3] == ['2014-12', *r['last12'][-1][1:3]] and len(r['last12'][0]) == 9       # 달 + 여덟 칸
+    assert [len(r['last24']), len(r['last12'])] == [24, 12] and r['last24'][-1][:3] == ['2014-12', *(round(v, 2) for v in r['last12'][-1][1:3])] and len(r['last12'][0]) == 9       # 달 + 여덟 칸
     hyn = q['hynix']
-    assert r['last12'][-1][3:] == [round(float(v), 2) for v in (hyn.iloc[-1], q['sox'].iloc[-1], q['copper'].iloc[-1], q['krw'].iloc[-1], hyn.iloc[-1] / hyn[r['m'][0]].iloc[0] * 100, (hyn.iloc[-1] / hyn.iloc[-13] - 1) * 100)]
+    assert r['last12'][-1][3:] == [round(float(v), 6) for v in (hyn.iloc[-1], q['sox'].iloc[-1], q['copper'].iloc[-1], q['krw'].iloc[-1], hyn.iloc[-1] / hyn[r['m'][0]].iloc[0] * 100, (hyn.iloc[-1] / hyn.iloc[-13] - 1) * 100)]
     got = dict(r['parts']['got'])
     assert [len(got['fred']), len(got['px']), len(r['parts']['raw']), len(r['parts']['z'])] == [5] * 4 and [len(got['fred'][0]), len(got['px'][0])] == [4, 5]
     assert got['fred'][-1][3] == 3.5 and got['px'][-1][0] == '2014-12'
@@ -257,4 +257,4 @@ def test_semi_cycle_reweights_what_is_missing():
 def test_ppi_change():
     s = pd.Series([100, 102.], index=pd.to_datetime(['2026-10-01', '2026-11-01']))
     r = Y.ppi({'WPU1176': s})
-    assert r == [{'c': 'WPU1176', 'n': '1차 전지', 'm': '2026-11', 'p': '2026-10', 'v': 102.0, 'ch': 2.0, 'from': '2026-10', 's': [100.0, 102.0]}]
+    assert r == [{'c': 'WPU1176', 'n': '1차 전지', 'm': '2026-11', 'p': '2026-10', 'v': 102.0, 'pv': 100.0, 'ch': 2.0, 'from': '2026-10', 's': [100.0, 102.0]}]

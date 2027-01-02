@@ -89,7 +89,7 @@ def heat(px) -> dict:
     late = px[HEAT].iloc[-(200 + 252 + 10):]
     return {'d': day(px.index), 'heat': _list(final), 'spy': first('SPY'), 'qqq': first('QQQ'), 'shock': day(shock.index[shock]),
             'gap': day(late.index[late.isna().any(axis=1)]) if cut else [], 'trend': bool(trend.iloc[-1]), 'on': bool(shock.iloc[-1]),
-            'parts': {k: _r(v * 10, 1) for k, v in c.iloc[-1].items()}, 'raw': _r(level.iloc[-1]), 'vix3': _r(vix3.iloc[-1] * 100, 1), 'cr5': _r(cr5.iloc[-1] * 100)}
+            'last': float(final.iloc[-1]), 'parts': {k: _r(v * 10, 1) for k, v in c.iloc[-1].items()}, 'raw': _r(level.iloc[-1]), 'vix3': _r(vix3.iloc[-1] * 100, 1), 'cr5': _r(cr5.iloc[-1] * 100)}
 
 
 # ── 코포크 ───────────────────────────────────────────────────────────────
@@ -110,7 +110,7 @@ def coppock(close) -> dict:
     x.loc[s.index[-1]] = s.iloc[-1]                            # 원본: '오늘' 줄을 하나 더
     x = x.sort_index()
     keep = (x.index >= MONTHS_FROM) & (x.index == x.index.to_period('M').to_timestamp('M'))      # 화면에는 달마다 한 점
-    out = {}
+    out = {'to': s.index[-1].strftime('%Y-%m-%d')}              # 원본이 찍는 '가장 최신 데이터 날짜'
     for k, wins in (('slow', (14, 14, (12, 26, 9))), ('fast', (3, 6, (6, 12, 6)))):
         if k == 'slow':
             cop = (x.pct_change(14) * 100 + x.pct_change(11) * 100).ewm(span=10, adjust=False).mean()

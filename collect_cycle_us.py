@@ -103,13 +103,13 @@ def semi(fred, px) -> dict:
     res = pd.DataFrame({'macro': a, 'semi': b, **{k: q[k] for k in ('hynix', 'sox', 'copper', 'krw')}})[ok]
     res['norm'] = res['hynix'] / res['hynix'].dropna().iloc[0] * 100
     res['yoy'] = res['hynix'].pct_change(12) * 100
-    rows = lambda d, n: [[x.strftime('%Y-%m'), *(_r(v) for v in d.loc[x])] for x in d.index[-n:]]
+    rows = lambda d, n, nd=6: [[x.strftime('%Y-%m'), *(_r(v, nd) for v in d.loc[x])] for x in d.index[-n:]]      # 원본이 반올림 없이 내는 표는 판다스가 보이는 여섯 자리까지
     parts = {'got': [[c, rows(d, 5)] for c, d in (('fred', fred), ('px', px))], 'raw': rows(raw, 5), 'z': rows(z, 5)}
     src = {k: (fred if k in fred else px)[k].last_valid_index() for k, _, _ in SEMI}            # 재료가 실제로 있는 마지막 달
     lastz = {k: (_r(z[k].dropna().iloc[-1]) if z[k].notna().any() else None, src[k].strftime('%Y-%m')) for k, _, _ in SEMI}
     return {'m': [d.strftime('%Y-%m') for d in t], 'macro': [_r(v, 1) for v in a[ok]], 'semi': [_r(v, 1) for v in b[ok]],
             'hynix': [_r(v, 0) for v in hyn[ok]], 'yoy': [_r(v, 1) for v in (px['hynix'].pct_change(12) * 100).reindex(ix)[ok]],
-            'z': [[n, w, *lastz[k]] for k, n, w in SEMI], 'last24': rows(res[['macro', 'semi', 'hynix', 'yoy']], 24),
+            'z': [[n, w, *lastz[k]] for k, n, w in SEMI], 'last24': rows(res[['macro', 'semi', 'hynix', 'yoy']], 24, 2),
             'last12': rows(res[['macro', 'semi', 'hynix', 'sox', 'copper', 'krw', 'norm', 'yoy']], 12), 'parts': parts}
 
 
@@ -119,7 +119,7 @@ def ppi(series: dict) -> list:
         s = series.get(code)
         if s is None or len(s := s.dropna()) < 2:
             continue
-        out.append({'c': code, 'n': name, 'm': s.index[-1].strftime('%Y-%m'), 'p': s.index[-2].strftime('%Y-%m'), 'v': _r(s.iloc[-1], 1),
+        out.append({'c': code, 'n': name, 'm': s.index[-1].strftime('%Y-%m'), 'p': s.index[-2].strftime('%Y-%m'), 'v': _r(s.iloc[-1]), 'pv': _r(s.iloc[-2]),
                     'ch': _r((s.iloc[-1] / s.iloc[-2] - 1) * 100), 'from': s.index[0].strftime('%Y-%m'), 's': [_r(v, 1) for v in s]})
     return out
 

@@ -111,7 +111,7 @@ def ndx_strength(adj, last_days: int = LAST_DAYS) -> dict:
 
 
 def dollar_spike(close, volume, top: int = SPIKE_TOP) -> list:
-    """④ [[티커, 마지막 날 거래대금, 앞 5일 평균, 급증, 비율]] 급증 큰 순서 — 백만 달러."""
+    """④ [[티커, 마지막 날 거래대금, 앞 5일 평균, 급증, 비율]] 급증 큰 순서 — 원본처럼 달러 단위 그대로."""
     rows = []
     for t in close.columns:
         if t not in volume.columns:
@@ -122,7 +122,7 @@ def dollar_spike(close, volume, top: int = SPIKE_TOP) -> list:
         last, avg = float(dv.iloc[-1]), float(dv.iloc[-SPIKE_DAYS - 1:-1].mean())
         rows.append([t, last, avg, last - avg, (last - avg) / avg if avg else None])
     rows.sort(key=lambda r: -r[3])
-    return [[r[0], *(round(x / 1e6, 1) for x in r[1:4]), None if r[4] is None else round(r[4], 4)] for r in rows[:top]]
+    return [[r[0], *(round(x) for x in r[1:4]), None if r[4] is None else round(r[4], 4)] for r in rows[:top]]
 
 
 # ── 자료 받기 ────────────────────────────────────────────────────────────
@@ -161,10 +161,10 @@ def year_ago(d):
 
 
 def etf_names(cache: dict, tickers, limit: int = NAME_LIMIT) -> dict:
-    """{티커: [이름, 분류]} — 모르는 것만 야후에 묻는다. 못 받으면 비워 두고 다음에 다시."""
+    """{티커: [영문 이름, 업종 또는 분류]} — 원본 Name · Sector/Category와 같은 값. 모르는 것만 야후에 묻고, 못 받으면 비워 두고 다음에 다시."""
     import yfinance as yf
 
-    out, asked = {t: cache[t] for t in tickers if t in cache}, 0
+    out, asked = {t: cache[t] for t in tickers if cache.get(t, ['', ''])[1]}, 0
     for t in tickers:
         if t in out or asked >= limit:
             continue
@@ -172,7 +172,7 @@ def etf_names(cache: dict, tickers, limit: int = NAME_LIMIT) -> dict:
         try:
             d = yf.Ticker(t).info or {}
             if d.get('longName') or d.get('shortName'):
-                out[t] = [d.get('longName') or d.get('shortName'), d.get('category') or '']
+                out[t] = [d.get('longName') or d.get('shortName'), d.get('sector') or d.get('category') or d.get('quoteType') or '']
         except Exception as e:
             log.debug(f'[미국순위] {t} 이름 조회 실패: {e}')
     return out
@@ -205,11 +205,13 @@ def run(dry: bool = False, px: dict | None = None, universe: list | None = None,
         px = collect_us_flow.fetch_prices([u[0] for u in universe])
     days = list(px['Close'].index)
     p = compute(px, universe, fetch_extra(NDX, days), lists or hankyung_list.load(sb, px))
-    old = sb.table(TABLE).select('names:payload->etf,more:payload->ndx').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
+    old = sb.table(TABLE).select('names:payload->etf,more:payload->ndx,sp:payload->sp').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
     known = (old[0]['names'] if old else None) or {}
     p['etf'] = {**known, **etf_names(known, [r[0] for r in p['dv']['etf']])}
+    was = (old[0].get('sp') if old else None) or {}
+    p['sp'] = {**was, **etf_names(was, [r[0] for r in p['dv']['sp']])}
     seen = ((old[0].get('more') if old else None) or {}).get('names') or {}
-    p['ndx']['names'] = {**seen, **{t: [v[0], ''] for t, v in etf_names(seen, p.pop('more')).items()}}
+    p['ndx']['names'] = {**seen, **etf_names(seen, p.pop('more'))}
     p['names'].update({t: v for t, v in p['ndx']['names'].items() if t not in p['names']})
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,

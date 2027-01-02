@@ -73,7 +73,7 @@ def test_ndx_keeps_the_list_written_in_the_original():
 def test_dollar_spike_uses_the_five_days_before():
     i = pd.bdate_range('2026-12-01', periods=8)
     c, v = pd.DataFrame({'A': [10.] * 8, 'B': [20.] * 8}, i), pd.DataFrame({'A': [1e6] * 7 + [3e6], 'B': [1e6] * 7 + [1.5e6]}, i)
-    assert U.dollar_spike(c, v) == [['A', 30., 10., 20., 2.], ['B', 30., 20., 10., .5]]
+    assert U.dollar_spike(c, v) == [['A', 30_000_000, 10_000_000, 20_000_000, 2.], ['B', 30_000_000, 20_000_000, 10_000_000, .5]]      # 원본처럼 달러 단위 그대로
     assert len(set(U.ETFS)) == 170
 
 

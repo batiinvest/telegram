@@ -137,7 +137,7 @@ def compute(px, universe, shares) -> dict:
             'k': key, 't': t, 'n': ko or en, 'en': en, 'sec': sec, 'idx': idx,
             'c': _num(last['Close']), 'chg': _num((last['Close'] / prev - 1) * 100),
             'q': _num(last['Pct'], 1), 'q1': _num(before['Pct'], 1), 'q5': _num(ok['Pct'].iloc[-6], 1) if len(ok) > 5 else None,
-            'o': _sig(last['Osc']), 'up': up, 'rev': bool(last['Pct'] <= EMPTY and up > 0),
+            'o': _num(last['Osc'], 6), 'up': up, 'rev': bool(last['Pct'] <= EMPTY and up > 0),
             'nh': hs or hn, **({'hs': 1} if hs else {}), **({'hn': 1} if hn else {}), 'h52': _num((last['Close'] / year.max() - 1) * 100, 1),
             'dv': _num(last['Close'] * last['Volume'] / 1e6, 0), 'days': len(ok), 'd': ok.index[-1].date().isoformat(),
             **({} if sh else {'rel': 1}),
