@@ -145,3 +145,18 @@ def prune_snapshot(sb, table: str, kind: str, cutoff: str, attempts: int = 2) ->
                 continue
             log.warning(f'[보존정리] {table}/{kind} < {cutoff} 실패 — 다음 회차에 다시 정리: {e}')
     return False
+
+
+def save_gap(sb, table: str, kind: str, base_date: str, payload: dict) -> bool:
+    """ETF 이격도 그림의 전체 기간 계열(us_etf_gap · kr_etf_gap)을 저장하고 지난 날은 지운다.
+
+    그림에만 쓰는 덧붙임이라, 여기서 실패해도 본 결과와 잡은 그대로 둔다(화면은 최근 247거래일로 그린다).
+    """
+    from datetime import datetime, timezone
+    try:
+        sb.table(table).upsert({'kind': kind, 'base_date': base_date, 'payload': payload,
+                                'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
+    except Exception as e:
+        log.warning(f'[{kind}] 전체 기간 이격도 저장 실패(본 결과는 정상): {str(e)[:120]}')
+        return False
+    return prune_snapshot(sb, table, kind, base_date)

@@ -49,13 +49,14 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
-from db_utils import prune_snapshot
+from db_utils import prune_snapshot, save_gap
 
 log = get_logger(__name__)
 
 TABLE = 'market_snapshot'
 KIND = 'kr_etf'
 KEEP_DAYS = 10
+KIND_GAP = 'kr_etf_gap'      # 이격도 그림의 전체 기간 계열 — 최신 하루만 둔다
 DATA_START = '2025-01-21'      # 원본 엑셀 시작일(코스피 비교 · 백테스트 시작 2026-02-04가 원본과 같아지는 날)
 BENCH = '코스피'
 BENCH_YF = '^KS11'
@@ -383,7 +384,8 @@ def compute(df) -> dict:
     rev = None if ma120 is None else ('met' if ma120 < 30 else 'near' if ma120 < 40 else 'wait')
 
     # ⑤ 과열 점검 — 소르티노(50일선 이상) 최신 상위
-    gap_rows = []
+    gap_rows, full_gap = [], []
+    full_days_ix = data.index[GAP_MA - 1:]              # 원본 그림은 받은 기간 전체를 그린다 — 따로 한 줄(KIND_GAP)로 저장
     for rank_no, c in enumerate(lists['sor50']['ranks'][-1] if lists['sor50']['ranks'] else [], start=1):
         price = data[c].dropna()
         if len(price) < GAP_MA + 5:
@@ -400,6 +402,8 @@ def compute(df) -> dict:
                          'date': iso(gap.index[-1]),
                          'series': {'dates': [iso(d) for d in recent.index], 'price': [_num(v, 0) for v in price.reindex(recent.index)],
                                     'gaps': [_num(v - 100, 2) for v in recent]}})
+        full_gap.append({'t': c, 'price': [_num(v, 0) if pd.notna(v) else None for v in price.reindex(full_days_ix)],
+                         'gaps': [_num(v - 100, 2) if pd.notna(v) else None for v in gap.reindex(full_days_ix)]})
 
     # ⑥ 정배열
     mas = {n: data.rolling(n, min_periods=n).mean() for n in (MA_4W, MA_13W, MA_26W, MA_52W)}
@@ -425,7 +429,8 @@ def compute(df) -> dict:
         gaps = [(r['p'] / r['a'] - 1) * 100, (r['a'] / r['b'] - 1) * 100, (r['b'] / r['c'] - 1) * 100, (r['c'] / r['d'] - 1) * 100]
         align.append({'n': c, 'date': iso(t.index[-1]), 'ma': bool(mm.iloc[-1]), 'ma_start': ms, 'ma_days': md,
                       'full': bool(fm.iloc[-1]), 'full_start': fs, 'full_days': fd, 'above4w': bool(r['p'] > r['a']),
-                      'gaps': [_num(g) for g in gaps], 'strength': _num(sum(gaps))})
+                      'gaps': [_num(g) for g in gaps], 'strength': _num(sum(gaps)),
+                      'px': [_num(r[k_]) for k_ in ('p', 'a', 'b', 'c', 'd')]})      # 종가 · 4 · 13 · 26 · 52주선(원본 정배열 표의 칸)
     align.sort(key=lambda a: (not a['full'], -a['full_days'], -(a['strength'] or -1e9)))
 
     bt = backtest(data, kospi)
@@ -441,18 +446,19 @@ def compute(df) -> dict:
         'rs': rs_rows, 'six': six, 'six_date': iso(d6),
         'lists': lists,
         'crowd': {'date': iso(cdate), 'value': _num(crowd.iloc[-1], 2), 'threshold': CROWD_THRESHOLD,
-                  'series': tail_series(crowd),
-                  'leaders': [{'n': c, 'r6': _num(v * 100)} for c, v in r_last.head(10).items()],
-                  'laggards': [{'n': c, 'r6': _num(v * 100)} for c, v in r_last.tail(10).sort_values().items()]},
+                  'series': tail_series(crowd, 6),
+                  'leaders': [{'n': c, 'r6': _num(v * 100), 'r': _num(v, 6)} for c, v in r_last.head(10).items()],
+                  'laggards': [{'n': c, 'r6': _num(v * 100), 'r': _num(v, 6)} for c, v in r_last.tail(10).sort_values().items()]},
         'breadth': {'date': iso(bv.index[-1]),
                     'now': {k_: _num(bl[k_], 1) for k_ in ('a10', 'a20', 'a50', 'a120', 'ma5', 'sl5', 'sl10')},
                     'count': {f'ma{w}': [int(bl[f'c{w}']), int(bl[f'v{w}'])] for w in (10, 20, 50, 120)},
                     'reverse': rev,
                     'series': {'dates': [iso(d) for d in bv.index[-SERIES_KEEP:]],
-                               **{k_: [_num(v, 1) for v in bv[k_].tail(SERIES_KEEP)] for k_ in ('a10', 'a20', 'a50', 'a120', 'ma5')}},
+                               **{k_: [_num(v, 1) for v in bv[k_].tail(SERIES_KEEP)] for k_ in ('a10', 'a20', 'a50', 'a120', 's10', 's20', 's50', 's120', 'score', 'ma5', 'sl5', 'sl10')}},
                     'recent': [{'d': iso(d), **{k_: _num(r_[k_], 1) for k_ in ('a10', 'a20', 'a50', 'a120', 'ma5', 'sl5', 'sl10')}}
                                for d, r_ in bv.tail(20).iterrows()]},
         'gap': gap_rows, 'align': align, 'bt': bt,
+        'gap_full': {'dates': [iso(d) for d in full_days_ix], 'rows': full_gap},
     }
 
 
@@ -562,12 +568,13 @@ def backtest(data, kospi) -> dict:
         'perf': {'strategy': stats(s_live, to_ser), 'kospi': stats(k_live)},
         'yearly': {'years': [int(y) for y in ys.index], 'strategy': [_num(v * 100) for v in ys], 'kospi': [_num(yk.get(y, np.nan) * 100) for y in ys.index]},
         'trade_stats': {'buys': sum(1 for t in trades if t['a'] == 'BUY'), 'sells': sum(1 for t in trades if t['a'] == 'SELL'),
-                        'avg_hold': _num(np.mean([h['n'] for h in live_h]) if live_h else None, 2),
+                        'avg_hold': _num(np.mean([h['n'] for h in live_h]) if live_h else None, 6),
                         'max_hold': max((h['n'] for h in live_h), default=0),
-                        'avg_inv': _num(np.mean([h['inv'] for h in live_h]) * 100 if live_h else None, 2)},
+                        'avg_inv': _num(np.mean([h['inv'] for h in live_h]) * 100 if live_h else None, 6)},
         'holdings': cur_hold, 'invested': _num(cur['inv'] * 100, 2),
         'curve': {'dates': [iso(d) for d in s_live.index], 'strategy': [_num(v, 4) for v in s_live], 'kospi': [_num(v, 4) for v in k_live]},
         'trades': trades[-RECENT_TRADES:],
+        'held': [{'d': h['d'], 'n': h['n'], 'inv': _num(h['inv'] * 100), 'h': h['h']} for h in live_h[-RECENT_TRADES:]],   # 원본 '최근 보유 현황' 30일
         'top12': top12,
         'today_sell': [h['n'] for h in cur_hold if h['ma_gap'] is not None and h['ma_gap'] < 0],
     }
@@ -584,11 +591,13 @@ def run(dry: bool = False, start: str = DATA_START) -> dict:
         raise RuntimeError(f'야후 수신 부족 — 빠진 종목 {len(missing)}개, {len(df)}일')
     p = compute(df)
     p['missing'] = missing
+    gap_full = p.pop('gap_full')
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
         prune_snapshot(sb, TABLE, KIND, cutoff)
+        save_gap(sb, TABLE, KIND_GAP, p['asof'], gap_full)
     bt = p['bt']
     log.info(f"[한국ETF] {'dry-run ' if dry else ''}{p['asof']} 종목 {p['n']} · 쏠림 {p['crowd']['value']} · Breadth {p['breadth']['now']['ma5']} · "
              f"RS 70 이상 {sum(1 for r in p['rs'] if (r['norm'] or 0) >= 70)}개 · 전략 {bt.get('start')}~ "

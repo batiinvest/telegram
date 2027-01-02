@@ -327,6 +327,7 @@ def compute(hist) -> dict:
                'last': _num(r['last'], 2), 'prev': _num(r['prev'], 2),
                'd': _num(r['d']), 'f': _num(r['f']), 'm': _num(r['m']), 'asof': r['asof'], 'ok': bool(r['ok'])} for r in rows]
     return {'asof': {c: (v.date().isoformat() if v is not None else None) for c, v in asof.items()},
+            'prev_asof': {c: (ses[-2].date().isoformat() if len(ses) > 1 else None) for c, ses in sessions.items()},
             'valid': int(len(ok)), 'total': len(TICKERS),
             'stocks': stocks, 'themes': themes, 'sectors': sectors, 'curve': curve, 'special': SPECIAL_WATCH}
 

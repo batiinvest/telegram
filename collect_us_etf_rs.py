@@ -46,7 +46,7 @@ load_dotenv()
 
 from logger_config import get_logger
 from db_client import get_supabase_client
-from db_utils import prune_snapshot
+from db_utils import prune_snapshot, save_gap
 import us_gap
 
 log = get_logger(__name__)
@@ -54,6 +54,7 @@ log = get_logger(__name__)
 TABLE = 'market_snapshot'
 KIND = 'us_etf'
 KEEP_DAYS = 10
+KIND_GAP = 'us_etf_gap'      # 이격도 그림의 전체 기간 계열 — 최신 하루만 둔다
 BENCH = 'SPY'
 RS_WINDOW = 126
 PERIOD_6M = 126
@@ -252,7 +253,8 @@ def compute(data) -> dict:
     }
 
     # ④ 과열 점검 — 소르티노(10일선 이상) 최신일 상위 20
-    heat = []
+    heat, full_gap = [], []
+    full_days_ix = sector.index[GAP_MA - 1:]            # 원본 그림은 받은 기간 전체를 그린다 — 따로 한 줄(KIND_GAP)로 저장
     heat_days = sector.index[-GAP_LOOKBACK:]            # 그림용 계열은 공통 날짜에 맞춰 한 번만 싣는다
     for rank_no, t in enumerate((lists['sor10']['ranks'] or [[]])[-1][:TOP_N], start=1):
         price = sector[t].dropna()
@@ -268,6 +270,8 @@ def compute(data) -> dict:
                      'heat': _num(cur / p97 * 100, 1) if pd.notna(p97) and p97 != 0 else None, 'n': int(len(hist)),
                      'price': [_num(v, 2) if pd.notna(v) else None for v in price.reindex(heat_days)],
                      'gaps': [_num(v, 2) if pd.notna(v) else None for v in gap.reindex(heat_days)]})
+        full_gap.append({'t': t, 'price': [_num(v, 2) if pd.notna(v) else None for v in price.reindex(full_days_ix)],
+                         'gaps': [_num(v, 2) if pd.notna(v) else None for v in gap.reindex(full_days_ix)]})
 
     # ⑤ 이동평균 정배열
     ma = {n: data.rolling(n, min_periods=n).mean() for n in (MA_4W, MA_13W, MA_26W, MA_52W)}
@@ -287,7 +291,8 @@ def compute(data) -> dict:
         align.append({'t': t, 'date': iso(latest),
                       'ma': bool(ma_mask.iloc[-1]), 'ma_start': iso(ma_start) if ma_start is not None else None, 'ma_days': ma_days,
                       'full': bool(full_mask.iloc[-1]), 'full_start': iso(full_start) if full_start is not None else None, 'full_days': full_days,
-                      'above4w': bool(r['p'] > r['a']), 'gaps': [_num(g) for g in gaps], 'strength': _num(sum(gaps))})
+                      'above4w': bool(r['p'] > r['a']), 'gaps': [_num(g) for g in gaps], 'strength': _num(sum(gaps)),
+                      'px': [_num(r[k_]) for k_ in ('p', 'a', 'b', 'c', 'd')]})      # 종가 · 4 · 13 · 26 · 52주선(원본 정배열 표의 칸)
 
     return {
         'asof': iso(data.index[-1]), 'asof_6m': iso(latest_6m),
@@ -295,6 +300,7 @@ def compute(data) -> dict:
         'spy': {'ret6m': _num(ret6.loc[latest_6m, BENCH] * 100), 'last': _num(spy.dropna().iloc[-1], 2)},
         'groups': [g for g, _ in GROUPS],
         'etfs': etfs, 'lists': lists, 'heat': heat, 'heat_dates': [iso(d) for d in heat_days], 'align': align,
+        'gap_full': {'dates': [iso(d) for d in full_days_ix], 'rows': full_gap},
     }
 
 
@@ -307,11 +313,13 @@ def run(dry: bool = False) -> dict:
     if data.shape[1] < (len(ETFS) + 1) * 0.8 or len(data) < 400:
         raise RuntimeError(f'야후 수신 부족 — 종목 {data.shape[1]}/{len(ETFS) + 1}, {len(data)}일')
     p = compute(data)
+    gap_full = p.pop('gap_full')
     if not dry:
         sb.table(TABLE).upsert({'kind': KIND, 'base_date': p['asof'], 'payload': p,
                                 'updated_at': datetime.now(timezone.utc).isoformat()}, on_conflict='kind,base_date').execute()
         cutoff = (datetime.fromisoformat(p['asof']) - timedelta(days=KEEP_DAYS)).date().isoformat()
         prune_snapshot(sb, TABLE, KIND, cutoff)
+        save_gap(sb, TABLE, KIND_GAP, p['asof'], gap_full)
     strong = sum(1 for e in p['etfs'] if (e['norm'] or 0) >= 70)
     full = sum(1 for a in p['align'] if a['full'])
     top = (p['lists']['sor10']['ranks'] or [[]])[-1][:3]
