@@ -51,7 +51,8 @@ load_dotenv('/home/kjhofone/.env')
 TABLE = 'earnings_stage'
 SALES_MIN = 5          # 원본 B7 '매출성장률 :' 5(%)
 WINDOW = 8             # MAX(매출액 8칸) — 당분기 포함 최근 8분기
-TRAIL = 8              # 화면 목록에 보이는 최근 국면 개수
+TRAIL = 20             # 화면 목록의 분기 칸 수 — 원본 '데이터정리'도 스무 칸
+TRAIL_FROM = (2022, 4) # 원본 '데이터정리'에 보이는 첫 분기
 
 
 # ── 순수 계산 ─────────────────────────────────────────────────────
@@ -224,7 +225,7 @@ def build_record(code, basis, hist):
         'hi': h['hi'], 'st': _st(h['st']),
         **({'fs': basis[(h['y'], h['q'])]} if basis.get((h['y'], h['q']), fs) != fs else {}),
     } for h in hist[first:li + 1]]
-    trail = [[label(h), _st(h['st'])] for h in hist[max(first, li - TRAIL + 1):li + 1]]
+    trail = [[label(h), _st(h['st'])] for h in hist[max(first, li - TRAIL + 1):li + 1] if (h['y'], h['q']) >= TRAIL_FROM]
     return {
         'stock_code': code,
         'period': label(last),
@@ -310,6 +311,16 @@ def run(dry: bool = False) -> dict:
           f"최다 기준분기 {top}({per.get(top, 0)}) 분포 {dict(dist)}")
     if dry:
         return {'stocks': len(recs), 'period': top, 'dist': dict(dist)}
+    try:                                     # 한 종목 화면의 지난 분기 · 순이익 · 주가 — 없어도 국면은 저장한다
+        import collect_fin_hist
+        import stage_sheet
+        db = collect_fin_hist.open_db()
+        try:
+            stage_sheet.add(recs, sb, db)
+        finally:
+            db.close()
+    except Exception as e:
+        print(f'[실적국면] 지난 분기 · 주가를 붙이지 못함: {e}')
     from collect_utils import batch_upsert
     n = batch_upsert(sb, TABLE, recs, 'stock_code', chunk=300, progress_label='실적국면',
                      raise_on_error=True)

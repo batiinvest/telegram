@@ -165,6 +165,12 @@ def job_all_stocks():
     except Exception as e:
         logging.error(f"❌ [전종목표] 오류: {e}")
         mark_failed(e)
+    try:                                     # 실적 국면 한 종목 화면의 분기 주가 — 새 종목과 80일 지난 것만
+        import stage_sheet
+        stage_sheet.run()
+    except Exception as e:
+        logging.error(f"❌ [실적국면] 분기 주가 오류: {e}")
+        mark_failed(e)
 
 
 @_job()
