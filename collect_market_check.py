@@ -9,6 +9,7 @@
   mfg    월간 심리 — S&P500 · 나스닥의 125달 평균 이격 · RSI(10) · 10년−5년 금리 · VIX(거꾸로) · HYG/IEF를 0~1로 늘여 20%씩, 그 MACD(6·19·6).
          0~1로 늘이는 기준이 받은 기간 전체의 최저 · 최고라 새 달이 들어오면 지난 값도 조금 바뀐다.
   semi   반도체 41종목의 힘 — 20 · 60 · 200일선 위 비율과 60일 수익 플러스 비율을 20 · 35 · 25 · 20으로 섞은 점수(5일 평균)와 단계.
+         원본이 내는 것을 모두 싣는다 — 기간별 오름 · 내림 수, 현재값 12줄, 그림 다섯(받은 3년 전부), 최근 30거래일 표(01-02).
   floor  바닥 확인 셋 — ① 열흘 평균 '오른 종목 비율'이 0.4 아래에서 0.615 위로 ② VIX 20 아래 ③ 하이일드 스프레드 3.5 아래.
          선행 PER은 원본처럼 화면에서 손으로 넣는다. 원본의 창(어제까지 60일)은 코랩 시계가 뉴욕보다 빨라 한국 저녁에 돌리면 마지막 장까지 들어간다 → 마지막 장까지 60일로 둔다.
 
@@ -41,7 +42,7 @@ SEMI = [('NVDA', '엔비디아'), ('AVGO', '브로드컴'), ('AMD', 'AMD'), ('TS
         ('STX', '씨게이트'), ('LITE', '루멘텀'), ('GLW', '코닝'), ('ALAB', '아스테라랩스'), ('005930.KS', '삼성전자'), ('000660.KS', 'SK하이닉스'),
         ('009150.KS', '삼성전기'), ('8035.T', '도쿄일렉트론'), ('6857.T', '어드반테스트'), ('6146.T', '디스코'), ('6920.T', '레이저텍'), ('7735.T', '스크린'),
         ('6526.T', '소시오넥스트'), ('6981.T', '무라타'), ('285A.T', '키옥시아'), ('UMC', 'UMC'), ('ASX', 'ASE'), ('HIMX', '하이맥스'), ('SIMO', '실리콘모션')]
-SEMI_SHOW, MONTHS_FROM = 504, '2000-01'
+SEMI_TABLE, MONTHS_FROM = 30, '2000-01'
 
 
 def _r(v, nd=2):
@@ -150,7 +151,7 @@ def level(score, s5, s10, div, strong) -> str:
         return 'fade2'
     if div:
         return 'fade1'
-    if score >= 70:
+    if score >= 70 and s5 == s5:
         return 'strong' if s5 >= 0 else 'peak'
     if score >= 60:
         return 'normal'
@@ -158,7 +159,7 @@ def level(score, s5, s10, div, strong) -> str:
         return 'careful' if s5 < 0 else 'neutral'
     if score >= 35:
         return 'risk' if s10 < 0 else 'weak_up'
-    return 'dump' if s5 < 0 else 'dump_up'
+    return 'dump' if s5 < 0 else 'dump_up' if s5 >= 0 else 'neutral'
 
 
 def semi(prices) -> dict:
@@ -169,7 +170,7 @@ def semi(prices) -> dict:
     cnt = []
     for lab, n in (('1달', 21), ('2달', 42), ('3달', 63), ('6달', 126)):
         r = p.pct_change(n, fill_method=None).iloc[-1].dropna()
-        cnt.append([lab, int((r > 0).sum()), int((r < 0).sum()), int(len(r))])
+        cnt.append([lab, int((r > 0).sum()), int((r < 0).sum()), int((r == 0).sum()), int(len(r))])
 
     def above(n, least):
         ma = p.rolling(n, min_periods=least).mean()
@@ -181,7 +182,8 @@ def semi(prices) -> dict:
     pos = (r60 > 0).sum(axis=1) / r60.notna().sum(axis=1).replace(0, np.nan) * 100
     score = a20 * .20 + a60 * .35 + a200 * .25 + pos * .20
     ma5 = score.rolling(5, min_periods=3).mean()
-    s5, s10 = ma5 - ma5.shift(5), ma5 - ma5.shift(10)
+    diff, s3, s5, s10 = score - ma5, ma5 - ma5.shift(3), ma5 - ma5.shift(5), ma5 - ma5.shift(10)
+    falls = ma5.diff().lt(0).rolling(10).sum()
     idx = (p / p.apply(lambda c: c.dropna().iloc[0]) * 100).mean(axis=1)
     near = idx >= idx.rolling(20).max() * .99
     off = ma5 - ma5.rolling(20).max()
@@ -192,11 +194,15 @@ def semi(prices) -> dict:
     r1 = {n: p.pct_change(n, fill_method=None).iloc[-1] for n in (21, 63, 126)}
     items = [[t, name.get(t, t), _r(r1[21][t] * 100, 1), _r(r1[63][t] * 100, 1), _r(r1[126][t] * 100, 1),
               *[None if ma[n][t] != ma[n][t] else int(last[t] > ma[n][t]) for n in (20, 60, 200)]] for t in p.columns]
-    k = p.index[-SEMI_SHOW:]
-    return {'n': int(p.shape[1]), 'cnt': cnt, 'd': [x.strftime('%Y-%m-%d') for x in k], 'score': _list(ma5[k], 1), 'idx': _list(idx[k], 1),
-            'a20': _r(a20.iloc[-1], 1), 'a60': _r(a60.iloc[-1], 1), 'a200': _r(a200.iloc[-1], 1), 'pos': _r(pos.iloc[-1], 1),
-            's5': _r(s5.iloc[-1], 1), 's10': _r(s10.iloc[-1], 1), 'off': _r(off.iloc[-1], 1),
-            'lv': level(ma5.iloc[-1], s5.iloc[-1], s10.iloc[-1], bool(div.iloc[-1]), bool(strong.iloc[-1])),
+    day = [x.strftime('%Y-%m-%d') for x in p.index]
+    lv = [level(*x) for x in zip(ma5, s5, s10, div, strong)]
+    recent = [[day[i], *(_r(c.iloc[i], 1) for c in (a20, a60, a200, pos, ma5, diff, s5, s10, off)), bool(div.iloc[i]), bool(strong.iloc[i]), lv[i]]
+              for i in range(max(len(p) - SEMI_TABLE, 0), len(p))]
+    return {'n': int(p.shape[1]), 'cnt': cnt, 'd': day, 'idx': _list(idx, 1),
+            'ma': {'20': _list(a20, 1), '60': _list(a60, 1), '200': _list(a200, 1)}, 'day': _list(score, 1), 'score': _list(ma5, 1),
+            'sl5': _list(s5, 1), 'sl10': _list(s10, 1), 'strong': [x for x, y in zip(day, strong) if y],
+            'now': [_r(c.iloc[-1], 1) for c in (a20, a60, a200, pos, score, ma5, diff, s3, s5, s10, falls, off)],       # 원본 latest_summary의 차례
+            'lv': lv[-1], 'div': [bool(div.iloc[-1]), bool(strong.iloc[-1])], 'recent': recent,
             'items': sorted(items, key=lambda x: -(x[2] if x[2] is not None else -999))}
 
 

@@ -13,7 +13,7 @@
   ④ 거래대금 급증 상위 30(S&P500 · 업종 ETF 170개)
        달러 거래대금 = 종가 × 거래량,  급증 = 마지막 날 − 그 앞 5거래일 평균
   종가는 배당을 반영하지 않은 값(③만 수정 종가), 자료는 야후 일봉 — 원본과 같다.
-[S&P500 명단] 위키백과의 지금 구성종목(us_flow와 같은 목록) — 원본 '상대강도 종목(미국S&P)'과 같다. '…500' 판과 거래대금 코드는 같은 S&P500을 한국경제 페이지에서 긁는다.
+[명단] ① · ②는 위키백과의 지금 구성종목(us_flow와 같은 목록) — 원본 '상대강도 종목(미국S&P)'과 같다. ④는 원본 거래대금 코드처럼 한국경제 페이지에서 뽑는다(hankyung_list).
   원본은 돌릴 때마다 한 번 보는 도구라 저장된 숫자가 없다 → 원본 코드의 식을 그대로 옮긴 시험(tests/test_us_rank.py)으로 견준다.
 
 [저장] 하루 한 줄(base_date = 미국 마지막 거래일), 10일만 남긴다. 시세는 job_us_flow가 받은 것을 이어받아 쓴다(따로 돌리면 새로 받는다).
@@ -179,8 +179,8 @@ def etf_names(cache: dict, tickers, limit: int = NAME_LIMIT) -> dict:
 
 
 # ── 실행 ────────────────────────────────────────────────────────────────
-def compute(px: dict, universe: list, extra: tuple) -> dict:
-    """px: collect_us_flow.fetch_prices의 결과. universe: [[티커, 한글 이름, 영문 이름, 업종, 지수]]."""
+def compute(px: dict, universe: list, extra: tuple, lists: dict) -> dict:
+    """px: collect_us_flow.fetch_prices의 결과. universe: [[티커, 한글 이름, 영문 이름, 업종, 지수]]. lists: hankyung_list.load의 결과."""
     spy, adj, etf_c, etf_v = extra
     close = px['Close']
     sp = [u[0] for u in universe if 'S' in u[4] and u[0] in close.columns]
@@ -188,22 +188,23 @@ def compute(px: dict, universe: list, extra: tuple) -> dict:
          'rs': relative_strength(close[sp], spy),
          'vam': adjusted_momentum(close.loc[close.index >= year_ago(close.index[-1]), sp]),
          'ndx': ndx_strength(adj),
-         'dv': {'sp': dollar_spike(close[sp], px['Volume']), 'etf': dollar_spike(etf_c, etf_v)}}
+         'dv': {'n': len(lists['sp']), 'sp': dollar_spike(lists['px']['Close'][lists['sp']], lists['px']['Volume']), 'etf': dollar_spike(etf_c, etf_v)}}
     used = {r[0] for r in p['rs']['items']} | {r[0] for r in p['dv']['sp']} | {t for k in ('vam', 'ndx') for d in p[k]['top'] for t in d}
     p['names'] = {u[0]: [u[1] or u[2], u[3]] for u in universe if u[0] in used}
     p['more'] = sorted(used - set(p['names']))                    # 지금 S&P500 · 나스닥100에 없는 종목 — 이름은 야후에 묻는다
     return p
 
 
-def run(dry: bool = False, px: dict | None = None, universe: list | None = None) -> dict:
+def run(dry: bool = False, px: dict | None = None, universe: list | None = None, lists: dict | None = None) -> dict:
     import collect_us_flow
+    import hankyung_list
 
     sb = get_supabase_client()
     if px is None or not universe:
         universe = collect_us_flow._last(sb).get('uni') or collect_us_flow.fetch_universe()
         px = collect_us_flow.fetch_prices([u[0] for u in universe])
     days = list(px['Close'].index)
-    p = compute(px, universe, fetch_extra(NDX, days))
+    p = compute(px, universe, fetch_extra(NDX, days), lists or hankyung_list.load(sb, px))
     old = sb.table(TABLE).select('names:payload->etf,more:payload->ndx').eq('kind', KIND).order('base_date', desc=True).limit(1).execute().data
     known = (old[0]['names'] if old else None) or {}
     p['etf'] = {**known, **etf_names(known, [r[0] for r in p['dv']['etf']])}

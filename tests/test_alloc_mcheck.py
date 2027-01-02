@@ -187,6 +187,22 @@ def test_semi_levels():
     assert [f(75, 1, 1, 0, 0), f(75, -1, 1, 0, 0), f(65, -1, -1, 0, 0), f(55, -1, 0, 0, 0), f(55, 0, 0, 0, 0)] == ['strong', 'peak', 'normal', 'careful', 'neutral']
     assert [f(40, 0, -1, 0, 0), f(40, 0, 1, 0, 0), f(20, -1, 0, 0, 0), f(20, 0, 0, 0, 0)] == ['risk', 'weak_up', 'dump', 'dump_up']
     assert [f(80, 1, 1, 1, 0), f(80, 1, 1, 1, 1), f(float('nan'), 0, 0, 0, 0)] == ['fade1', 'fade2', 'none']
+    nan = float('nan')
+    assert [f(x, nan, nan, 0, 0) for x in (75, 65, 55, 40, 20)] == ['normal', 'normal', 'neutral', 'weak_up', 'neutral']   # 기울기가 아직 없는 첫 며칠도 원본처럼
+
+
+def test_semi_carries_everything_the_original_shows():
+    ix = pd.bdate_range('2024-01-01', periods=400)
+    rng = np.random.default_rng(3)
+    p = pd.DataFrame({f'T{i}': 100 * np.exp(np.cumsum(rng.normal(.0005, .02, 400))) for i in range(12)}, index=ix)
+    p['FLAT'] = 50.
+    r = M.semi(p)
+    n = len(r['d'])
+    assert n == 400 and all(len(x) == n for x in (r['idx'], r['day'], r['score'], r['sl5'], r['sl10'], *r['ma'].values())) and list(r['ma']) == ['20', '60', '200']
+    assert [c[0] for c in r['cnt']] == ['1달', '2달', '3달', '6달'] and all(c[1] + c[2] + c[3] == c[4] == 13 and c[3] >= 1 for c in r['cnt'])        # 보합도 센다
+    assert len(r['now']) == 12 and r['now'][:3] == [r['ma'][k][-1] for k in ('20', '60', '200')] and r['now'][4:6] == [r['day'][-1], r['score'][-1]] and r['now'][8:10] == [r['sl5'][-1], r['sl10'][-1]]
+    assert len(r['recent']) == 30 and r['recent'][-1][0] == r['d'][-1] and len(r['recent'][0]) == 13 and r['recent'][-1][5] == r['score'][-1]
+    assert r['recent'][-1][12] == r['lv'] and r['recent'][-1][10:12] == r['div'] and set(r['strong']) <= set(r['d'])
 
 
 def test_floor_needs_a_jump_from_below():
@@ -230,6 +246,12 @@ def test_semi_cycle_reweights_what_is_missing():
     f.loc[ix[-30:], 'hy'] = 3.5
     r = Y.semi(f, q)
     assert r['z'][2][2] is None and all(v is None or 20 <= v <= 80 for v in r['semi']) and r['m'][-1] == '2014-12'
+    assert [len(r['last24']), len(r['last12'])] == [24, 12] and r['last24'][-1][:3] == ['2014-12', *r['last12'][-1][1:3]] and len(r['last12'][0]) == 9       # 달 + 여덟 칸
+    hyn = q['hynix']
+    assert r['last12'][-1][3:] == [round(float(v), 2) for v in (hyn.iloc[-1], q['sox'].iloc[-1], q['copper'].iloc[-1], q['krw'].iloc[-1], hyn.iloc[-1] / hyn[r['m'][0]].iloc[0] * 100, (hyn.iloc[-1] / hyn.iloc[-13] - 1) * 100)]
+    got = dict(r['parts']['got'])
+    assert [len(got['fred']), len(got['px']), len(r['parts']['raw']), len(r['parts']['z'])] == [5] * 4 and [len(got['fred'][0]), len(got['px'][0])] == [4, 5]
+    assert got['fred'][-1][3] == 3.5 and got['px'][-1][0] == '2014-12'
 
 
 def test_ppi_change():

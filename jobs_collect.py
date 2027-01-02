@@ -1383,15 +1383,17 @@ def job_us_flow():
         logging.error(f"❌ [미국압력] 오류: {e}")
         mark_failed(e)
         return
-    try:                                                      # 오늘 신고가 종목의 업종 · 사업 내용(kind='us_high')
-        k = importlib.import_module('collect_us_high').run(r['date'], r['payload']['items'])
+    lists = None
+    try:                                                      # 오늘 신고가 종목의 업종 · 사업 내용(kind='us_high') — 명단은 한국경제 페이지에서
+        lists = importlib.import_module('hankyung_list').load(importlib.import_module('db_client').get_supabase_client(), r['px'])
+        k = importlib.import_module('collect_us_high').run(r['px'], r['universe'], lists)
         logging.info(f"=== [미국신고가] 완료: {k['date']} ===")
     except Exception as e:
         logging.error(f"❌ [미국신고가] 오류: {e}")
         mark_failed(e)
     try:
         import collect_us_rank
-        k = collect_us_rank.run(px=r['px'], universe=r['universe'])
+        k = collect_us_rank.run(px=r['px'], universe=r['universe'], lists=lists)
         logging.info(f"=== [미국순위] 완료: {k['date']} {k['n']}종목 ===")
     except Exception as e:
         logging.error(f"❌ [미국순위] 오류: {e}")

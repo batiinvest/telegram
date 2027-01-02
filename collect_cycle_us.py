@@ -7,6 +7,7 @@
         재료(전년비): 미국 제조업 신규 주문 · 산업생산 · 필라델피아 반도체 · 구리, 거꾸로: 하이일드 스프레드(값 그대로) · 원달러.
         원본은 재료를 한 표에 차례로 넣는다 → 날짜가 첫 재료 것으로 정해진다: 산업생산 · 하이일드는 신규 주문의 날짜(매달 1일)에,
         구리 · 원달러 · 하이닉스는 필라델피아 반도체의 날짜에 있는 값만 남는다(together). 1일이 휴장이면 그달 하이일드는 비고, 신규 주문이 안 나온 달은 셋 다 빈다.
+        표 넷(01-02): 최근 24개월 · 최종 결과의 최근 12달 · 재료의 최근 다섯 달(받은 값 · 바꾼 값 · 표준점수) — 원본이 화면에 내는 것 그대로.
         ⚠ 하이일드 스프레드는 FRED가 최근 3년치만 준다 → 표준점수가 최근 몇 달만 나오고 그 앞은 나머지 재료로 비중을 다시 나눈다(원본 코드도 지금 돌리면 같다).
   ppi   업종 생산자 물가(FRED) — 최근 달과 앞 달의 변화. 원본 열 가지 가운데 승용차(PCU336111336111)는 FRED에서 없어져 뺀다.
 
@@ -99,11 +100,17 @@ def semi(fred, px) -> dict:
     ok = a.notna() | b.notna()
     t = ix[ok]
     hyn = q['hynix']
+    res = pd.DataFrame({'macro': a, 'semi': b, **{k: q[k] for k in ('hynix', 'sox', 'copper', 'krw')}})[ok]
+    res['norm'] = res['hynix'] / res['hynix'].dropna().iloc[0] * 100
+    res['yoy'] = res['hynix'].pct_change(12) * 100
+    rows = lambda d, n: [[x.strftime('%Y-%m'), *(_r(v) for v in d.loc[x])] for x in d.index[-n:]]
+    parts = {'got': [[c, rows(d, 5)] for c, d in (('fred', fred), ('px', px))], 'raw': rows(raw, 5), 'z': rows(z, 5)}
     src = {k: (fred if k in fred else px)[k].last_valid_index() for k, _, _ in SEMI}            # 재료가 실제로 있는 마지막 달
     lastz = {k: (_r(z[k].dropna().iloc[-1]) if z[k].notna().any() else None, src[k].strftime('%Y-%m')) for k, _, _ in SEMI}
     return {'m': [d.strftime('%Y-%m') for d in t], 'macro': [_r(v, 1) for v in a[ok]], 'semi': [_r(v, 1) for v in b[ok]],
             'hynix': [_r(v, 0) for v in hyn[ok]], 'yoy': [_r(v, 1) for v in (px['hynix'].pct_change(12) * 100).reindex(ix)[ok]],
-            'z': [[n, w, *lastz[k]] for k, n, w in SEMI]}
+            'z': [[n, w, *lastz[k]] for k, n, w in SEMI], 'last24': rows(res[['macro', 'semi', 'hynix', 'yoy']], 24),
+            'last12': rows(res[['macro', 'semi', 'hynix', 'sox', 'copper', 'krw', 'norm', 'yoy']], 12), 'parts': parts}
 
 
 def ppi(series: dict) -> list:
